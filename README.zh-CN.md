@@ -73,8 +73,8 @@ host 网络，`.env` 里的端口就是主机实际监听端口。
 ## 快速开始
 
 ```bash
-git clone https://github.com/OWNER/edge-stack.git
-cd edge-stack
+git clone https://github.com/cyprecc/docker-edge-stack.git
+cd docker-edge-stack
 sudo ./deploy.sh
 ```
 
@@ -271,14 +271,14 @@ bash -n deploy.sh
 for f in scripts/*.sh; do bash -n "$f"; done
 
 docker build -t edge-stack:local .
-docker run --rm \
+docker run --rm --entrypoint python3 \
   -e EDGE_PUBLIC_IP=203.0.113.10 \
   -e EDGE_PANEL_PORT=12087 \
   -e EDGE_VLESS_PORT=2443 \
   -e EDGE_SS_PORT=28443 \
   -e EDGE_HY2_PORT=2443 \
   -e EDGE_PANEL_PASSWORD=test-password-1234 \
-  edge-stack:local python3 /usr/local/lib/edge-stack/edge.py bootstrap
+  edge-stack:local /usr/local/lib/edge-stack/edge.py bootstrap
 ```
 
 CI 会做语法检查、ShellCheck（error 级别）、构建镜像，并用保留文档地址分别
@@ -289,13 +289,16 @@ CI 会做语法检查、ShellCheck（error 级别）、构建镜像，并用保�
 
 ## 发布
 
+本项目发布在 `https://github.com/cyprecc/docker-edge-stack`。
+
 ### GitHub + GHCR
 
-1. 创建仓库并推送本项目。
-2. 把文档/compose 中的 `OWNER` 换成你的 GitHub 用户名。
-3. `publish` workflow 在 `main` 和 `v*` tag 上构建 amd64/arm64，推送到
-   `ghcr.io/<小写用户名>/edge-stack`。
-4. 如需匿名拉取，在 GHCR 包设置中改为 public。
+`publish` workflow 在 `main` 和 `v*` tag 上构建 amd64/arm64，推送到
+`ghcr.io/cyprecc/edge-stack`。
+
+```bash
+docker pull ghcr.io/cyprecc/edge-stack:latest
+```
 
 发布 tag：
 
@@ -304,20 +307,24 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-### Docker Hub（可选）
+### Docker Hub
 
-在仓库 Secrets 中添加：
+配置仓库 Secrets 后，同一个 workflow 会额外推送
+`docker.io/holliscc/edge-stack`：
 
 - `DOCKERHUB_USERNAME`
 - `DOCKERHUB_TOKEN`
 
-workflow 会额外推送 `docker.io/<用户名>/edge-stack`；没有这两个 secret 时只
-发布 GHCR。
+本仓库已经配置好这两项。
+
+```bash
+docker pull holliscc/edge-stack:latest
+```
 
 不构建、直接使用已发布镜像：
 
 ```bash
-EDGE_IMAGE=ghcr.io/OWNER/edge-stack:latest sudo --preserve-env=EDGE_IMAGE ./deploy.sh --no-build
+EDGE_IMAGE=ghcr.io/cyprecc/edge-stack:latest sudo --preserve-env=EDGE_IMAGE ./deploy.sh --no-build
 ```
 
 也可以把 `EDGE_IMAGE` 写入 `.env`。

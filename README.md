@@ -79,8 +79,8 @@ owning process shown (when you pinned it explicitly).
 ## Quick start
 
 ```bash
-git clone https://github.com/OWNER/edge-stack.git
-cd edge-stack
+git clone https://github.com/cyprecc/docker-edge-stack.git
+cd docker-edge-stack
 sudo ./deploy.sh
 ```
 
@@ -285,14 +285,14 @@ bash -n deploy.sh
 for f in scripts/*.sh; do bash -n "$f"; done
 
 docker build -t edge-stack:local .
-docker run --rm \
+docker run --rm --entrypoint python3 \
   -e EDGE_PUBLIC_IP=203.0.113.10 \
   -e EDGE_PANEL_PORT=12087 \
   -e EDGE_VLESS_PORT=2443 \
   -e EDGE_SS_PORT=28443 \
   -e EDGE_HY2_PORT=2443 \
   -e EDGE_PANEL_PASSWORD=test-password-1234 \
-  edge-stack:local python3 /usr/local/lib/edge-stack/edge.py bootstrap
+  edge-stack:local /usr/local/lib/edge-stack/edge.py bootstrap
 ```
 
 The CI workflow runs syntax checks, ShellCheck (errors), builds the image, and
@@ -305,15 +305,17 @@ ports and an IP-mode `.env`, for example panel `12087`, VLESS `2443`, SS
 
 ## Publish
 
+This project is published at
+`https://github.com/cyprecc/docker-edge-stack`.
+
 ### GitHub + GHCR
 
-1. Create a repository and push this project.
-2. Replace `OWNER` references in docs/compose with your GitHub owner.
-3. The `publish` workflow builds `linux/amd64` + `linux/arm64` on pushes to
-   `main` and tags matching `v*`, pushing to
-   `ghcr.io/<lowercase-owner>/edge-stack`.
-4. Make the GHCR package public in the package settings if you want anonymous
-   pulls.
+The `publish` workflow builds `linux/amd64` + `linux/arm64` on pushes to `main`
+and tags matching `v*`, pushing to `ghcr.io/cyprecc/edge-stack`.
+
+```bash
+docker pull ghcr.io/cyprecc/edge-stack:latest
+```
 
 Tag a release:
 
@@ -322,20 +324,20 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-### Docker Hub (optional)
+### Docker Hub
 
-Add repository secrets:
+The same workflow publishes `docker.io/holliscc/edge-stack` when the repository
+secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are set. Both are configured
+for this repository.
 
-- `DOCKERHUB_USERNAME`
-- `DOCKERHUB_TOKEN`
-
-The workflow logs in and adds `docker.io/<username>/edge-stack` tags alongside
-GHCR. Without the secrets it publishes GHCR only.
+```bash
+docker pull holliscc/edge-stack:latest
+```
 
 Use a published image without building:
 
 ```bash
-EDGE_IMAGE=ghcr.io/OWNER/edge-stack:latest sudo --preserve-env=EDGE_IMAGE ./deploy.sh --no-build
+EDGE_IMAGE=ghcr.io/cyprecc/edge-stack:latest sudo --preserve-env=EDGE_IMAGE ./deploy.sh --no-build
 ```
 
 or set `EDGE_IMAGE` in `.env`.
