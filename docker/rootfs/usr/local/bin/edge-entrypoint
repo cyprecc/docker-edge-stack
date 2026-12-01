@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 027
+
+export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+export TZ="${TZ:-UTC}"
+export XRAY_LOCATION_ASSET="/usr/local/share/xray"
+
+mkdir -p /run /data/logs
+chmod 755 /run
+
+log() { printf '[edge-stack] %s\n' "$*"; }
+
+log "starting EdgeStack container"
+log "xray: $(xray version 2>/dev/null | head -n1 || true)"
+log "caddy: $(caddy version 2>/dev/null | head -n1 || true)"
+log "hysteria: $(hysteria version 2>/dev/null | tail -n1 || true)"
+
+# Generate all configs, secrets and the static dashboard before any daemon
+# starts.  A broken config aborts the container instead of half-starting.
+python3 /usr/local/lib/edge-stack/edge.py bootstrap
+
+# Create regular log files before supervisord starts.  This lets
+# `supervisorctl tail`/`edge logs` work and keeps the logpipe process simple.
+for log in xray shadowsocks hysteria caddy; do
+  touch "/data/logs/${log}.log"
+  chmod 600 "/data/logs/${log}.log"
+done
+
+exec /usr/bin/supervisord -c /etc/supervisord.conf

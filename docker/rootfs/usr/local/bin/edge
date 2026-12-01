@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+usage() {
+  cat <<'EOF'
+usage: edge <command>
+
+  info         show panel and node endpoints
+  credentials  show the panel URL, username and password
+  status       show supervisor status and listening ports
+  links        print all three share links
+  sub          print the Base64 subscription
+  qr           list generated QR files
+  rebuild      rebuild the static panel and subscriptions
+  restart      restart all four daemons
+  logs         show recent logs
+EOF
+}
+
+case "${1:-info}" in
+  info)
+    python3 /usr/local/lib/edge-stack/edge.py info
+    ;;
+  credentials)
+    python3 /usr/local/lib/edge-stack/edge.py credentials
+    ;;
+  status)
+    supervisorctl status || true
+    echo
+    # shellcheck disable=SC1091
+    source /data/runtime.env
+    ss -lntup 2>/dev/null | grep -E ":(${EDGE_PANEL_PORT}|${EDGE_VLESS_PORT}|${EDGE_SS_PORT}|${EDGE_HY2_PORT})\\b" || true
+    ;;
+  links)
+    python3 /usr/local/lib/edge-stack/edge.py links
+    ;;
+  sub)
+    python3 /usr/local/lib/edge-stack/edge.py sub
+    ;;
+  qr)
+    ls -lh /data/qr
+    ;;
+  rebuild)
+    python3 /usr/local/lib/edge-stack/edge.py panel
+    ;;
+  restart)
+    supervisorctl restart all
+    supervisorctl status
+    ;;
+  logs)
+    for program in xray shadowsocks hysteria caddy; do
+      echo "--- ${program} ---"
+      tail -n 100 "/data/logs/${program}.log" 2>/dev/null || true
+    done
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac

@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>{{BRAND}} Edge Console</title>
+<style>
+:root{
+  --bg:#070a10; --panel:rgba(17,23,36,.78); --panel2:rgba(255,255,255,.035);
+  --line:rgba(255,255,255,.09); --text:#e9eefb; --muted:#8d9ab4;
+  --teal:#5eead4; --violet:#a78bfa; --amber:#fbbf24; --rose:#fb7185;
+  --shadow:0 20px 60px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; color:var(--text);
+  font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans SC",sans-serif;
+  background:
+    radial-gradient(1100px 650px at 12% -12%, rgba(94,234,212,.13), transparent 60%),
+    radial-gradient(900px 600px at 100% 0%, rgba(167,139,250,.14), transparent 55%),
+    var(--bg);
+  min-height:100vh;
+}
+body::before{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:linear-gradient(rgba(255,255,255,.027) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.027) 1px,transparent 1px);
+  background-size:52px 52px;
+  mask-image:linear-gradient(to bottom, rgba(0,0,0,.55), transparent 72%);
+}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1180px;margin:0 auto;padding:26px 20px 64px;position:relative;z-index:1}
+.top{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:8px 0 30px}
+.brand{display:flex;align-items:center;gap:12px}
+.mark{
+  width:42px;height:42px;border-radius:13px;display:grid;place-items:center;
+  font-weight:800;font-size:14px;letter-spacing:.5px;color:#061019;
+  background:linear-gradient(135deg,var(--teal),#7dd3fc 55%,var(--violet));
+  box-shadow:0 8px 24px rgba(94,234,212,.22);
+}
+.brand strong{display:block;font-size:15px;letter-spacing:.2px}
+.brand small{display:block;color:var(--muted);font-size:11px;margin-top:2px;letter-spacing:.4px}
+.top-meta{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:12px;flex-wrap:wrap;justify-content:flex-end}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 5px rgba(94,234,212,.1)}
+.sep{width:1px;height:14px;background:var(--line)}
+.hero{display:grid;grid-template-columns:1.45fr .55fr;gap:22px;align-items:stretch;margin-bottom:24px}
+.hero-main{padding:30px 0 8px}
+.eyebrow{display:inline-block;color:var(--teal);font-size:11px;font-weight:700;letter-spacing:2.2px;text-transform:uppercase;margin-bottom:12px}
+h1{font-size:clamp(30px,4.8vw,54px);line-height:1.04;letter-spacing:-1.6px;margin:0 0 16px;font-weight:800}
+.hero p{max-width:620px;color:var(--muted);line-height:1.8;font-size:14px;margin:0}
+.stat{
+  border:1px solid var(--line);border-radius:20px;padding:20px;background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.015));
+  box-shadow:var(--shadow);display:flex;flex-direction:column;justify-content:center;min-height:150px;
+}
+.stat span{color:var(--muted);font-size:10px;letter-spacing:1.6px;font-weight:700}
+.stat strong{display:block;margin:10px 0 6px;font-size:15px;word-break:break-all;line-height:1.4}
+.stat small{color:var(--muted);font-size:11px;line-height:1.6}
+.panel{
+  border:1px solid var(--line);border-radius:22px;background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.018));
+  box-shadow:var(--shadow);backdrop-filter:blur(14px);padding:22px;
+}
+.sub-panel{margin-bottom:34px}
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:0 0 14px}
+.section-head h2{font-size:22px;letter-spacing:-.5px;margin:0}
+.hint{color:var(--muted);font-size:12px}
+.url-row{display:flex;gap:10px;align-items:center;background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:13px;padding:10px 12px;margin:14px 0 18px}
+.url-row code{flex:1;min-width:0;overflow-wrap:anywhere;color:#b9f7ec;font-size:12px;line-height:1.6}
+.sub-grid{display:grid;grid-template-columns:1fr 1fr auto;gap:14px;align-items:center}
+.sub-item{border:1px solid var(--line);border-radius:15px;padding:15px;background:var(--panel2)}
+.sub-item h3{font-size:13px;margin:0 0 6px}
+.sub-item p{color:var(--muted);font-size:11px;line-height:1.6;margin:0 0 12px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;
+  border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:12px;font-weight:650;
+  background:rgba(255,255,255,.05);color:var(--text);transition:.18s ease;
+}
+.btn:hover{background:rgba(255,255,255,.1);transform:translateY(-1px)}
+.btn.primary{background:linear-gradient(135deg,rgba(94,234,212,.2),rgba(167,139,250,.2));border-color:rgba(94,234,212,.35);color:#d9fff8}
+.btn.ok,.copy.ok{background:rgba(94,234,212,.18);border-color:rgba(94,234,212,.45);color:#c9fff6}
+.copy{
+  border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--text);
+  border-radius:9px;padding:8px 11px;font-size:11px;font-weight:650;cursor:pointer;white-space:nowrap;transition:.18s ease;
+}
+.copy:hover{background:rgba(255,255,255,.12)}
+.qr-box{display:flex;flex-direction:column;align-items:center;gap:7px;padding:6px 4px 0}
+.qr-box img{width:112px;height:112px;border-radius:10px;background:#fff;padding:6px}
+.qr-box span{font-size:10px;color:var(--muted);letter-spacing:.5px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:0 0 34px}
+.card{
+  border:1px solid var(--line);border-radius:20px;padding:18px;
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.018));
+  box-shadow:var(--shadow);display:flex;flex-direction:column;min-width:0;transition:.2s ease;
+}
+.card:hover{transform:translateY(-3px);border-color:rgba(255,255,255,.16)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:13px}
+.badge{font-size:10px;font-weight:800;letter-spacing:1px;border-radius:999px;padding:5px 9px;border:1px solid transparent}
+.badge.vless{color:#c7b8ff;background:rgba(167,139,250,.12);border-color:rgba(167,139,250,.28)}
+.badge.ss{color:#ffe0a3;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.28)}
+.badge.hy2{color:#a8fff2;background:rgba(94,234,212,.12);border-color:rgba(94,234,212,.28)}
+.transport{color:var(--muted);font-size:10px;letter-spacing:.8px}
+.card h3{font-size:16px;margin:0 0 5px;letter-spacing:-.2px}
+.endpoint{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--teal);font-size:12px;margin:0 0 14px;overflow-wrap:anywhere}
+.meta{display:grid;grid-template-columns:1fr;gap:8px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 0;margin-bottom:14px}
+.meta div{display:flex;justify-content:space-between;gap:10px;font-size:11px}
+.meta span{color:var(--muted)}
+.meta strong{font-weight:600;text-align:right;overflow-wrap:anywhere}
+.qr-wrap{display:grid;place-items:center;padding:6px 0 14px}
+.qr-wrap img{width:178px;height:178px;border-radius:12px;background:#fff;padding:8px;box-shadow:0 12px 30px rgba(0,0,0,.25)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.ghost{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:9px;padding:8px 11px;transition:.18s}
+.ghost:hover{color:var(--text);background:rgba(255,255,255,.06)}
+details{border-top:1px solid var(--line);padding-top:10px;margin-top:2px}
+summary{cursor:pointer;color:var(--muted);font-size:11px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"＋ ";color:var(--teal)}
+details[open] summary::before{content:"－ "}
+details code{display:block;margin-top:9px;padding:10px;border-radius:9px;background:rgba(0,0,0,.28);color:#aebbd4;font-size:10px;line-height:1.7;overflow-wrap:anywhere;max-height:150px;overflow:auto}
+.guide{margin-bottom:22px}
+.guide-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
+.guide-item{border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--panel2)}
+.guide-item h3{font-size:12px;margin:0 0 6px}
+.guide-item p{color:var(--muted);font-size:11px;line-height:1.7;margin:0}
+.guide-item .btn{margin-top:10px}
+.note{border-color:rgba(251,191,36,.2);background:linear-gradient(180deg,rgba(251,191,36,.06),rgba(255,255,255,.015));margin-bottom:30px}
+.note h3{font-size:12px;margin:0 0 7px;color:#ffe0a3}
+.note p{color:var(--muted);font-size:11px;line-height:1.8;margin:0}
+footer{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;color:#66738d;font-size:10px;letter-spacing:.2px;padding-top:4px}
+@media (max-width:900px){
+  .hero{grid-template-columns:1fr}
+  .grid{grid-template-columns:1fr 1fr}
+  .sub-grid{grid-template-columns:1fr 1fr}
+  .qr-box{grid-column:1/-1;flex-direction:row;justify-content:flex-start;gap:12px}
+  .guide-grid{grid-template-columns:1fr}
+}
+@media (max-width:620px){
+  .wrap{padding:18px 14px 48px}
+  .top{padding-bottom:22px;align-items:flex-start}
+  .top-meta{font-size:10px}
+  .hero-main{padding-top:8px}
+  h1{letter-spacing:-1px}
+  .grid,.sub-grid{grid-template-columns:1fr}
+  .url-row{align-items:stretch;flex-direction:column}
+  .url-row .copy{align-self:flex-start}
+  .panel{padding:17px;border-radius:18px}
+  .qr-wrap img{width:205px;height:205px}
+  footer{flex-direction:column;gap:4px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="mark">{{BRAND_SHORT}}</div>
+      <div><strong>{{BRAND}} Console</strong><small>{{LOCATION}}</small></div>
+    </div>
+    <div class="top-meta"><span class="dot"></span> {{PROTOCOLS}} PROTOCOLS <span class="sep"></span> {{IP}}</div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-main">
+      <span class="eyebrow">PRIVATE EDGE · KVM</span>
+      <h1>一条订阅，<br>三种入口。</h1>
+      <p>VLESS REALITY、Shadowsocks 2022、Hysteria2 同时在线。TCP 与 UDP 都覆盖，按当前网络环境切换即可；所有导入链接与二维码都在下面。</p>
+    </div>
+    <div class="stat">
+      <span>REALITY SNI</span>
+      <strong>{{SNI}}</strong>
+      <small>TLS 1.3 · HTTP/2 · X25519<br>同城非 CDN 伪装目标</small>
+    </div>
+  </section>
+
+  <section class="panel sub-panel">
+    <div class="section-head">
+      <div><span class="eyebrow">SUBSCRIPTION</span><h2>一键订阅</h2></div>
+      <span class="hint">Base64 · 自动识别节点</span>
+    </div>
+    <div class="url-row">
+      <code id="suburl">{{SUB_URL}}</code>
+      <button class="copy" data-copy="{{SUB_URL}}">复制订阅</button>
+    </div>
+    <div class="sub-grid">
+      <div class="sub-item">
+        <h3>Shadowrocket 小火箭</h3>
+        <p>导入 Base64 订阅，自动读取 VLESS / SS / HY2 节点。圈X 也可直接导入这个 .txt。</p>
+        <a class="btn primary" href="{{SUB_URL}}" download>下载订阅 .txt</a>
+      </div>
+      <div class="sub-item">
+        <h3>Clash Meta / Verge / Stash</h3>
+        <p>完整 YAML，含三节点与手动选择策略组。</p>
+        <a class="btn" href="{{CLASH_URL}}" download>下载 Clash .yaml</a>
+      </div>
+      <div class="qr-box">
+        <img src="qr/sub.png" alt="订阅二维码">
+        <span>扫码订阅</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-head">
+    <div><span class="eyebrow">NODES</span><h2>节点与二维码</h2></div>
+    <span class="hint">点击复制链接，或直接扫码导入</span>
+  </div>
+  <div class="grid">{{NODE_CARDS}}</div>
+
+  <section class="panel guide">
+    <div class="section-head" style="margin-bottom:0">
+      <div><span class="eyebrow">IMPORT</span><h2>客户端导入</h2></div>
+    </div>
+    <div class="guide-grid">
+      <div class="guide-item">
+        <h3>Shadowrocket 小火箭</h3>
+        <p>首页右上角 +，类型选 Subscribe，粘贴订阅 URL；或直接扫节点二维码。三种协议都支持。</p>
+      </div>
+      <div class="guide-item">
+        <h3>Quantumult X 圈X</h3>
+        <p>1.5.1+ 支持 SS2022，1.5.5+ 支持 VLESS REALITY，1.9.0 beta+ 支持 Hysteria2。若订阅解析不完整，下载原生节点行复制到 <code>[server_local]</code>。</p>
+        <a class="btn" href="{{QX_URL}}" download>圈X 原生节点行</a>
+      </div>
+      <div class="guide-item">
+        <h3>Clash Meta / Verge</h3>
+        <p>下载 .yaml 后导入配置，策略组里切换 VLESS / SS / HY2。Hysteria2 已设置跳过自签证书校验。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel note">
+    <h3>安全提示</h3>
+    <p>{{SECURITY_NOTE}}</p>
+  </section>
+
+  <footer>
+    <span>Xray 26.11.9 · Shadowsocks-rust 1.25.0 · Hysteria2 2.14.0 · Caddy 2.11.9</span>
+    <span>Generated {{GENERATED}} · {{IP}}</span>
+  </footer>
+</div>
+<script>
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-copy]');
+  if (!btn) return;
+  const text = btn.getAttribute('data-copy');
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (err) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  const old = btn.textContent;
+  btn.textContent = '已复制';
+  btn.classList.add('ok');
+  setTimeout(() => { btn.textContent = old; btn.classList.remove('ok'); }, 1300);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# Live deployment data
+.env
+.env.*
+!.env.example
+.env.tmp.*
+data/
+backups/
+
+# Runtime / editor noise
+*.log
+*.pyc
+__pycache__/
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python syntax
+        run: python3 -m py_compile docker/rootfs/usr/local/lib/edge-stack/edge.py
+
+      - name: Shell syntax
+        run: |
+          bash -n deploy.sh
+          for script in scripts/*.sh; do bash -n "$script"; done
+          for script in docker/rootfs/usr/local/bin/edge-entrypoint \
+                        docker/rootfs/usr/local/bin/edge-healthcheck \
+                        docker/rootfs/usr/local/bin/edge; do
+            bash -n "$script"
+          done
+
+      - name: ShellCheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck
+          shellcheck -S error deploy.sh scripts/*.sh \
+            docker/rootfs/usr/local/bin/edge-entrypoint \
+            docker/rootfs/usr/local/bin/edge-healthcheck \
+            docker/rootfs/usr/local/bin/edge
+
+      - name: Build amd64 image
+        run: docker build --platform linux/amd64 --build-arg SOURCE_URL="${{ github.server_url }}/${{ github.repository }}" -t edge-stack:ci .
+
+      - name: Smoke test binaries
+        run: |
+          docker run --rm --entrypoint /usr/local/bin/xray edge-stack:ci version
+          docker run --rm --entrypoint /usr/local/bin/caddy edge-stack:ci version
+          docker run --rm --entrypoint /usr/local/bin/hysteria edge-stack:ci version
+          docker run --rm --entrypoint /usr/local/bin/ssserver edge-stack:ci --version
+
+      - name: Render and validate IP-mode config
+        run: |
+          docker run --rm --entrypoint python3 \
+            -e EDGE_PUBLIC_IP=203.0.113.10 \
+            -e EDGE_PANEL_PORT=12087 \
+            -e EDGE_VLESS_PORT=2443 \
+            -e EDGE_SS_PORT=28443 \
+            -e EDGE_HY2_PORT=2443 \
+            -e EDGE_PANEL_PASSWORD=test-password-1234 \
+            edge-stack:ci /usr/local/lib/edge-stack/edge.py bootstrap
+
+      - name: Render and validate domain-mode config
+        run: |
+          docker run --rm --entrypoint python3 \
+            -e EDGE_DOMAIN=edge.example.com \
+            -e EDGE_PUBLIC_IP=203.0.113.10 \
+            -e EDGE_PANEL_PORT=18443 \
+            -e EDGE_VLESS_PORT=2443 \
+            -e EDGE_SS_PORT=29443 \
+            -e EDGE_HY2_PORT=2443 \
+            -e EDGE_CADDY_HTTP_PORT=18080 \
+            -e EDGE_NGINX_FORWARD=1 \
+            -e EDGE_PANEL_PASSWORD=test-password-1234 \
+            edge-stack:ci /usr/local/lib/edge-stack/edge.py bootstrap

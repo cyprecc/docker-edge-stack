@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+for process in xray ssserver hysteria caddy; do
+  if ! pgrep -x "$process" >/dev/null 2>&1; then
+    echo "missing process: $process"
+    exit 1
+  fi
+done
+
+if [[ ! -r /data/runtime.env ]]; then
+  echo "missing /data/runtime.env"
+  exit 1
+fi
+# shellcheck disable=SC1091
+source /data/runtime.env
+
+if [[ "${EDGE_MODE}" == "domain" ]]; then
+  curl -fsSk --max-time 6 \
+    --resolve "${EDGE_DOMAIN}:${EDGE_PANEL_PORT}:127.0.0.1" \
+    "${EDGE_PANEL_SCHEME}://${EDGE_DOMAIN}:${EDGE_PANEL_PORT}/healthz" >/dev/null
+else
+  curl -fsS --max-time 6 \
+    "http://127.0.0.1:${EDGE_PANEL_PORT}/healthz" >/dev/null
+fi
