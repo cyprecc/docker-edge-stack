@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#0b2030">
+  <title>{{TITLE}} · EdgeStack</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e2a3a'/%3E%3Cpath d='M10 8h12v3.4h-8.2v3h7v3.2h-7v3H22V24H10z' fill='%2377ded0'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/manage/console.css">
+  <script src="/manage/console.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到内容</a>
+  <aside>
+    <a href="/manage/" class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none"><path d="M10 8h12v3.4h-8.2v3h7v3.2h-7v3H22V24H10z" fill="currentColor"/></svg>
+      </span>
+      <span class="brand-name">EdgeStack<small>私有控制台</small></span>
+    </a>
+    <nav aria-label="管理后台">{{NAV}}</nav>
+    <a class="legacy" href="/">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      原有节点与订阅
+    </a>
+  </aside>
+  <main id="main">
+    <header class="page-head"><p class="eyebrow">Edge Console</p><h1>{{TITLE}}</h1></header>
+    {{BODY}}
+  </main>
+</body>
+</html>

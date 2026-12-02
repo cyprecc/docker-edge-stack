@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="${EDGE_BIN_DIR:-/usr/local/bin}:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+data="${EDGE_DATA_DIR:-/data}"
+lib="${EDGE_LIB_DIR:-/usr/local/lib/edge-stack}"
+supervisor_config="${EDGE_RUN_DIR:-/run}/edge-supervisord.conf"
 
 usage() {
   cat <<'EOF'
@@ -9,49 +12,61 @@ usage: edge <command>
   info         show panel and node endpoints
   credentials  show the panel URL, username and password
   status       show supervisor status and listening ports
-  links        print all three share links
+  links        print share links for enabled nodes
   sub          print the Base64 subscription
   qr           list generated QR files
   rebuild      rebuild the static panel and subscriptions
-  restart      restart all four daemons
+  restart      restart the active daemons
   logs         show recent logs
 EOF
 }
 
 case "${1:-info}" in
   info)
-    python3 /usr/local/lib/edge-stack/edge.py info
+    python3 "$lib/edge.py" info
     ;;
   credentials)
-    python3 /usr/local/lib/edge-stack/edge.py credentials
+    python3 "$lib/edge.py" credentials
     ;;
   status)
-    supervisorctl status || true
+    supervisorctl -c "$supervisor_config" status || true
     echo
     # shellcheck disable=SC1091
-    source /data/runtime.env
-    ss -lntup 2>/dev/null | grep -E ":(${EDGE_PANEL_PORT}|${EDGE_VLESS_PORT}|${EDGE_SS_PORT}|${EDGE_HY2_PORT})\\b" || true
+    source "$data/runtime.env"
+    ports="$EDGE_PANEL_PORT"
+    case ",$EDGE_ACTIVE_PROTOCOLS," in *,vless,*) ports+="|$EDGE_VLESS_PORT" ;; esac
+    case ",$EDGE_ACTIVE_PROTOCOLS," in *,ss2022,*) ports+="|$EDGE_SS_PORT" ;; esac
+    case ",$EDGE_ACTIVE_PROTOCOLS," in *,hysteria2,*) ports+="|$EDGE_HY2_PORT" ;; esac
+    if [[ "$EDGE_SUBSCRIPTION_PORT" != 0 ]]; then ports+="|$EDGE_SUBSCRIPTION_PORT|$EDGE_CADDY_HTTP_PORT"; fi
+    managed="$(EDGE_PROTOCOLS="$EDGE_ACTIVE_PROTOCOLS" python3 "$lib/edge.py" managed-ports)"
+    while IFS=: read -r _ port; do
+      if [[ -n "$port" ]]; then ports+="|$port"; fi
+    done <<<"$managed"
+    ss -lntup 2>/dev/null | grep -E ":($ports)\b" || true
     ;;
   links)
-    python3 /usr/local/lib/edge-stack/edge.py links
+    python3 "$lib/edge.py" links
     ;;
   sub)
-    python3 /usr/local/lib/edge-stack/edge.py sub
+    python3 "$lib/edge.py" sub
     ;;
   qr)
-    ls -lh /data/qr
+    ls -lh "$data/qr"
     ;;
   rebuild)
-    python3 /usr/local/lib/edge-stack/edge.py panel
+    python3 "$lib/edge.py" panel
     ;;
   restart)
-    supervisorctl restart all
-    supervisorctl status
+    supervisorctl -c "$supervisor_config" restart all
+    supervisorctl -c "$supervisor_config" status
     ;;
   logs)
-    for program in xray shadowsocks hysteria caddy; do
+    for program in xray shadowsocks hysteria caddy manager; do
       echo "--- ${program} ---"
-      tail -n 100 "/data/logs/${program}.log" 2>/dev/null || true
+      tail -n 100 "$data/logs/${program}.log" 2>/dev/null || true
+    done
+    for file in "$data"/logs/hy2-*.log; do
+      if [[ -f "$file" ]]; then tail -n 60 "$file"; fi
     done
     ;;
   help|-h|--help)

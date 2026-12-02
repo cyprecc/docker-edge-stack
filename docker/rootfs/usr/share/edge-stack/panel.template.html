@@ -161,13 +161,13 @@ footer{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;color:
   <section class="hero">
     <div class="hero-main">
       <span class="eyebrow">PRIVATE EDGE · KVM</span>
-      <h1>一条订阅，<br>三种入口。</h1>
-      <p>VLESS REALITY、Shadowsocks 2022、Hysteria2 同时在线。TCP 与 UDP 都覆盖，按当前网络环境切换即可；所有导入链接与二维码都在下面。</p>
+      <h1>节点与导入</h1>
+      <p>为已启用的节点复制链接、扫码导入或下载客户端配置。</p>
+      {{MANAGE_LINK}}
     </div>
     <div class="stat">
-      <span>REALITY SNI</span>
-      <strong>{{SNI}}</strong>
-      <small>TLS 1.3 · HTTP/2 · X25519<br>同城非 CDN 伪装目标</small>
+      <span>已启用协议</span>
+      <strong>{{ACTIVE_PROTOCOLS}}</strong>
     </div>
   </section>
 
@@ -176,25 +176,19 @@ footer{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;color:
       <div><span class="eyebrow">SUBSCRIPTION</span><h2>一键订阅</h2></div>
       <span class="hint">Base64 · 自动识别节点</span>
     </div>
-    <div class="url-row">
-      <code id="suburl">{{SUB_URL}}</code>
-      <button class="copy" data-copy="{{SUB_URL}}">复制订阅</button>
-    </div>
+    {{SUB_SHARE}}
     <div class="sub-grid">
       <div class="sub-item">
         <h3>Shadowrocket 小火箭</h3>
-        <p>导入 Base64 订阅，自动读取 VLESS / SS / HY2 节点。圈X 也可直接导入这个 .txt。</p>
+        <p>可复制节点链接、扫码，或使用当前版本支持的 Base64 导入方式。</p>
         <a class="btn primary" href="{{SUB_URL}}" download>下载订阅 .txt</a>
       </div>
       <div class="sub-item">
         <h3>Clash Meta / Verge / Stash</h3>
-        <p>完整 YAML，含三节点与手动选择策略组。</p>
+        <p>完整 YAML，包含已启用节点与手动选择策略组。</p>
         <a class="btn" href="{{CLASH_URL}}" download>下载 Clash .yaml</a>
       </div>
-      <div class="qr-box">
-        <img src="qr/sub.png" alt="订阅二维码">
-        <span>扫码订阅</span>
-      </div>
+      {{SUB_QR}}
     </div>
   </section>
 
@@ -211,7 +205,7 @@ footer{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;color:
     <div class="guide-grid">
       <div class="guide-item">
         <h3>Shadowrocket 小火箭</h3>
-        <p>首页右上角 +，类型选 Subscribe，粘贴订阅 URL；或直接扫节点二维码。三种协议都支持。</p>
+        <p>用当前版本支持的节点链接或二维码导入；如果开启了公开订阅，也可以在 Subscribe 中粘贴订阅 URL。</p>
       </div>
       <div class="guide-item">
         <h3>Quantumult X 圈X</h3>
@@ -220,7 +214,7 @@ footer{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;color:
       </div>
       <div class="guide-item">
         <h3>Clash Meta / Verge</h3>
-        <p>下载 .yaml 后导入配置，策略组里切换 VLESS / SS / HY2。Hysteria2 已设置跳过自签证书校验。</p>
+        <p>下载 .yaml 后导入配置。若启用了 Hysteria2，旧配置会跳过自签证书校验。</p>
       </div>
     </div>
   </section>

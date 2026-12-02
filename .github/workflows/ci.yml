@@ -22,13 +22,25 @@ jobs:
           python-version: "3.12"
 
       - name: Python syntax
-        run: python3 -m py_compile docker/rootfs/usr/local/lib/edge-stack/edge.py
+        run: python3 -m compileall -q docker/rootfs/usr/local/lib/edge-stack
+
+      - name: Unit and deployment preflight tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Check the standalone native installer
+        run: |
+          bash scripts/package-native.sh dist/native
+          bash dist/native/edge-stack-install.sh --help
 
       - name: Shell syntax
         run: |
           bash -n deploy.sh
+          bash -n install-native.sh
+          bash -n native/edge-stack
+          sh -n docker/fetch-tools.sh
           for script in scripts/*.sh; do bash -n "$script"; done
-          for script in docker/rootfs/usr/local/bin/edge-entrypoint \
+          for script in docker/rootfs/usr/local/bin/edge-install \
+                        docker/rootfs/usr/local/bin/edge-entrypoint \
                         docker/rootfs/usr/local/bin/edge-healthcheck \
                         docker/rootfs/usr/local/bin/edge; do
             bash -n "$script"
@@ -38,7 +50,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y shellcheck
-          shellcheck -S error deploy.sh scripts/*.sh \
+          shellcheck -S error deploy.sh install-native.sh native/edge-stack docker/fetch-tools.sh scripts/*.sh \
+            docker/rootfs/usr/local/bin/edge-install \
             docker/rootfs/usr/local/bin/edge-entrypoint \
             docker/rootfs/usr/local/bin/edge-healthcheck \
             docker/rootfs/usr/local/bin/edge
@@ -57,6 +70,7 @@ jobs:
         run: |
           docker run --rm --entrypoint python3 \
             -e EDGE_PUBLIC_IP=203.0.113.10 \
+            -e EDGE_PROTOCOLS=all \
             -e EDGE_PANEL_PORT=12087 \
             -e EDGE_VLESS_PORT=2443 \
             -e EDGE_SS_PORT=28443 \
@@ -69,7 +83,8 @@ jobs:
           docker run --rm --entrypoint python3 \
             -e EDGE_DOMAIN=edge.example.com \
             -e EDGE_PUBLIC_IP=203.0.113.10 \
-            -e EDGE_PANEL_PORT=18443 \
+            -e EDGE_PANEL_PORT=12087 \
+            -e EDGE_SUBSCRIPTION_PORT=18443 \
             -e EDGE_VLESS_PORT=2443 \
             -e EDGE_SS_PORT=29443 \
             -e EDGE_HY2_PORT=2443 \
@@ -77,3 +92,49 @@ jobs:
             -e EDGE_NGINX_FORWARD=1 \
             -e EDGE_PANEL_PASSWORD=test-password-1234 \
             edge-stack:ci /usr/local/lib/edge-stack/edge.py bootstrap
+
+      - name: Verify real Caddy listener and subscription isolation
+        run: |
+          docker run --rm --entrypoint python3 \
+            -e EDGE_TEST_MODULE=/usr/local/lib/edge-stack/edge.py \
+            -v "$PWD/tests/caddy_smoke.py:/tmp/caddy_smoke.py:ro" \
+            edge-stack:ci /tmp/caddy_smoke.py
+
+      - name: Start the image with Compose in an isolated checkout copy
+        run: |
+          project_dir="$(mktemp -d)"
+          trap 'docker logs edge-stack 2>/dev/null || true; docker rm -f edge-stack 2>/dev/null || true; sudo rm -rf -- "$project_dir"' EXIT
+          cp compose.yaml "$project_dir/"
+          cd "$project_dir"
+          cat > candidate.env <<'EOF'
+          EDGE_IMAGE=edge-stack:ci
+          EDGE_PUBLIC_IP=203.0.113.10
+          EDGE_PANEL_PORT=12087
+          EDGE_PROTOCOLS=vless
+          EDGE_VLESS_PORT=2443
+          EOF
+          EDGE_ENV_FILE=candidate.env docker compose --env-file candidate.env config --quiet
+          mv candidate.env .env
+          docker compose up -d --no-build --pull never
+          timeout 60 bash -c 'until docker exec edge-stack edge-healthcheck; do sleep 2; done'
+          docker exec edge-stack pgrep -x xray
+          code="$(docker exec edge-stack curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:12087/manage/)"
+          test "$code" = 401
+          docker exec edge-stack bash -c '! pgrep -x ssserver && ! pgrep -x hysteria'
+          docker exec edge-stack bash -c 'ss -H -lnt "sport = :12087" | grep -F 127.0.0.1:12087'
+          docker compose down
+
+      - name: Start the image with the legacy protocol set
+        run: |
+          docker run -d --name edge-ci \
+            -e EDGE_PUBLIC_IP=203.0.113.10 \
+            -e EDGE_PANEL_PORT=12087 \
+            -e EDGE_PROTOCOLS=all \
+            -e EDGE_VLESS_PORT=2443 \
+            -e EDGE_SS_PORT=28443 \
+            -e EDGE_HY2_PORT=2443 \
+            edge-stack:ci
+          trap 'docker logs edge-ci; docker rm -f edge-ci' EXIT
+          timeout 60 bash -c 'until docker exec edge-ci edge-healthcheck; do sleep 2; done'
+          docker exec edge-ci pgrep -x ssserver
+          docker exec edge-ci pgrep -x hysteria

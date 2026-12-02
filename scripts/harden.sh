@@ -8,7 +8,6 @@ IFS=$'\n\t'
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$ROOT/.env"
-MARKER_DIR="/etc/edge-stack"
 SYSCTL_FILE="/etc/sysctl.d/99-edge-stack.conf"
 SSH_FILE="/etc/ssh/sshd_config.d/99-edge-stack.conf"
 SSH_PASSWORD_FILE="/etc/ssh/sshd_config.d/99-edge-stack-password.conf"
@@ -20,10 +19,10 @@ warn() { printf '[harden] WARN: %s\n' "$*" >&2; }
 die()  { printf '[harden] ERROR: %s\n' "$*" >&2; exit 1; }
 
 # Defaults used when .env is not present yet.
-EDGE_DOMAIN=""; EDGE_PUBLIC_IP=""
+EDGE_DOMAIN=""
 EDGE_VLESS_PORT=443; EDGE_HY2_PORT=443; EDGE_SS_PORT=8443
-EDGE_PANEL_PORT=2087; EDGE_CADDY_HTTP_PORT=80
-EDGE_NGINX_FORWARD=0
+EDGE_PANEL_PORT=2087
+EDGE_PANEL_ACCESS=; EDGE_SUBSCRIPTION_PORT=0; EDGE_PROTOCOLS=
 EDGE_SWAP_SIZE=2G
 EDGE_SSH_DISABLE_PASSWORD=0
 if [[ -f "$ENV_FILE" ]]; then
@@ -38,13 +37,15 @@ fi
 : "${EDGE_VLESS_PORT:=443}"
 : "${EDGE_SS_PORT:=8443}"
 : "${EDGE_HY2_PORT:=443}"
-: "${EDGE_CADDY_HTTP_PORT:=80}"
-: "${EDGE_NGINX_FORWARD:=0}"
+if [[ "${1:-}" == --firewall-only ]]; then
+  EDGE_CONFIG="$ROOT/docker/rootfs/usr/local/lib/edge-stack/edge.py"
+  EDGE_PANEL_ACCESS="$(EDGE_PANEL_ACCESS="$EDGE_PANEL_ACCESS" EDGE_DATA_DIR="$ROOT/data" python3 "$EDGE_CONFIG" panel-access)"
+  EDGE_PROTOCOLS="$(EDGE_PROTOCOLS="$EDGE_PROTOCOLS" EDGE_DATA_DIR="$ROOT/data" python3 "$EDGE_CONFIG" protocols)"
+fi
 : "${EDGE_SWAP_SIZE:=2G}"
 : "${EDGE_SSH_DISABLE_PASSWORD:=0}"
 
 [[ $EUID -eq 0 ]] || die "run as root"
-mkdir -p "$MARKER_DIR"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -161,19 +162,18 @@ ssh_port() {
 }
 
 firewall_ports() {
-  local ssh
-  ssh="$(ssh_port)"
-  printf '%s/tcp\n' "$ssh"
-  printf '%s/tcp\n' "$EDGE_PANEL_PORT"
-  printf '%s/tcp\n' "$EDGE_VLESS_PORT"
-  printf '%s/tcp\n' "$EDGE_SS_PORT"
-  printf '%s/udp\n' "$EDGE_SS_PORT"
-  printf '%s/udp\n' "$EDGE_HY2_PORT"
-  if [[ -n "${EDGE_DOMAIN:-}" ]]; then
-    printf '80/tcp\n443/tcp\n'
+  printf '%s/tcp\n' "$(ssh_port)"
+  if [[ "$EDGE_PANEL_ACCESS" == legacy ]]; then
+    printf '%s/tcp\n' "$EDGE_PANEL_PORT"
   fi
-  if [[ "${EDGE_NGINX_FORWARD:-0}" == "1" ]]; then
+  case ",$EDGE_PROTOCOLS," in *,vless,*) printf '%s/tcp\n' "$EDGE_VLESS_PORT" ;; esac
+  case ",$EDGE_PROTOCOLS," in *,ss2022,*) printf '%s/tcp\n%s/udp\n' "$EDGE_SS_PORT" "$EDGE_SS_PORT" ;; esac
+  case ",$EDGE_PROTOCOLS," in *,hysteria2,*) printf '%s/udp\n' "$EDGE_HY2_PORT" ;; esac
+  if [[ -n "$EDGE_DOMAIN" && ( "$EDGE_PANEL_ACCESS" == legacy || "${EDGE_SUBSCRIPTION_PORT:-0}" != 0 ) ]]; then
     printf '80/tcp\n'
+  fi
+  if [[ "${EDGE_SUBSCRIPTION_PORT:-0}" != 0 ]]; then
+    printf '%s/tcp\n' "$EDGE_SUBSCRIPTION_PORT"
   fi
 }
 
@@ -181,28 +181,22 @@ enable_firewall() {
   local ports port
   mapfile -t ports < <(firewall_ports | awk '!seen[$0]++')
   if have firewall-cmd && systemctl is-active --quiet firewalld 2>/dev/null; then
-    log "configuring firewalld"
-    firewall-cmd --permanent --add-service=ssh >/dev/null 2>&1 || true
+    log "adding required ports to the default firewalld zone"
     for port in "${ports[@]}"; do
-      firewall-cmd --permanent --add-port="$port" >/dev/null 2>&1 || true
+      firewall-cmd --add-port="$port" >/dev/null || return 1
+      firewall-cmd --permanent --add-port="$port" >/dev/null || return 1
     done
-    firewall-cmd --reload >/dev/null
     return
   fi
-  if ! have ufw; then
-    if ! apt_install ufw; then
-      warn "ufw is unavailable; firewall was not changed"
-      return
-    fi
+  if ! have ufw || ! LC_ALL=C ufw status | grep -q '^Status: active$'; then
+    warn "no active UFW/firewalld found; configure your firewall or cloud security group manually"
+    return
   fi
-  log "configuring UFW (default deny incoming, allow required ports)"
-  ufw --force default deny incoming >/dev/null
-  ufw --force default allow outgoing >/dev/null
+  log "adding required ports to existing UFW policy"
   for port in "${ports[@]}"; do
-    ufw allow "$port" >/dev/null 2>&1 || true
+    ufw allow "$port" >/dev/null || return 1
   done
-  ufw --force enable >/dev/null
-  log "UFW enabled with $(printf '%s ' "${ports[@]}")"
+  log "allowed $(printf '%s ' "${ports[@]}")"
 }
 
 enable_fail2ban() {
@@ -331,7 +325,6 @@ case "${1:-}" in
   --enable)
     enable_sysctl
     enable_swap
-    enable_firewall
     enable_fail2ban
     enable_ssh
     enable_journald
