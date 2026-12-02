@@ -126,7 +126,7 @@ docker run -d --name "$name" --restart unless-stopped --stop-timeout 30 \
   --log-driver json-file --log-opt max-size=20m --log-opt max-file=3 \
   "${data[@]}" "${args[@]}" "$image" >/dev/null
 
-echo "Starting $name…"
+echo "Starting ${name}…"
 for ((attempt=1; attempt<=70; attempt++)); do
   if docker exec "$name" edge-healthcheck >/dev/null 2>&1; then
     docker exec "$name" edge info
