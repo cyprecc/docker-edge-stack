@@ -54,6 +54,7 @@ COPY --from=fetch /out/bin/ /usr/local/bin/
 COPY --from=fetch /out/share/xray/ /usr/local/share/xray/
 
 COPY docker/rootfs/ /
+COPY scripts/setup-firewall.sh scripts/edge-firewall.py /usr/local/share/edge-stack/host/
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/edge-install /usr/local/bin/edge-entrypoint /usr/local/bin/edge-healthcheck \

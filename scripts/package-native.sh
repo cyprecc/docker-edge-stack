@@ -12,7 +12,7 @@ trap 'rm -rf -- "$stage"' EXIT
 cd "$ROOT"
 COPYFILE_DISABLE=1 tar --format=ustar -cf "$stage/native.tar" \
   install-native.sh LICENSE native/edge-stack native/edge-stack.service native/edge-stack.openrc native/environment native/qrencode native/start \
-  docker/fetch-tools.sh docker/rootfs/etc/supervisord.conf \
+  docker/fetch-tools.sh docker/rootfs/etc/supervisord.conf scripts/setup-firewall.sh scripts/edge-firewall.py \
   docker/rootfs/usr/local/bin/edge docker/rootfs/usr/local/bin/edge-healthcheck \
   docker/rootfs/usr/local/lib/edge-stack/edge.py docker/rootfs/usr/local/lib/edge-stack/manager/*.py \
   docker/rootfs/usr/share/edge-stack/panel.template.html docker/rootfs/usr/share/edge-stack/manager/*
@@ -35,3 +35,5 @@ gzip -n "$stage/native.tar"
 } > "$asset"
 chmod 0755 "$asset"
 (cd "$out" && sha256sum edge-stack-install.sh > edge-stack-install.sh.sha256)
+cp scripts/setup-firewall.sh "$out/edge-firewall-install.sh"
+cp scripts/edge-firewall.py "$out/edge-firewall.py"

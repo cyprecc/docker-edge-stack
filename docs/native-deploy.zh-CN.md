@@ -6,7 +6,7 @@
 
 ## GitHub 一键新装
 
-支持 Linux `amd64` / `arm64`：Debian / Ubuntu（systemd）、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）。同一份 [v2.0.3 安装附件](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.0.3) 自动选择包管理器和服务方式，不需要 Git、Docker、Node.js 或编译器。
+支持 Linux `amd64` / `arm64`：Debian / Ubuntu（systemd）、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）。同一份 [v2.1.0 安装附件](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.1.0) 自动选择包管理器和服务方式，不需要 Git、Docker、Node.js 或编译器。
 
 精简 VPS 若缺少 Bash 和 curl，可先以 root 按系统安装：
 
@@ -17,7 +17,7 @@
 | Oracle Linux | `dnf -y install bash ca-certificates curl`；已有可用的 curl / curl-minimal 则不用重装。 |
 
 ```bash
-curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.0.3/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
+curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.1.0/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
 ```
 
 建议在自己的目录下载，确认仓库和版本后执行；Release 同时提供 `edge-stack-install.sh.sha256`，将其下载到同一目录后可用 `sha256sum -c edge-stack-install.sh.sha256` 检查文件传输是否完整。已登录 root 的话去掉 `sudo`。安装器默认尝试识别公网 IPv4；云 NAT 下识别不了时，在执行命令末尾加 `--ip 203.0.113.10` 并换成实际公网地址。域名可传 `--domain edge.example.com`，其他参数见 `bash ./edge-stack-install.sh --help`。
@@ -26,7 +26,7 @@ curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.0.3/e
 
 可信源码目录中可直接运行 `sudo ./install-native.sh --ip 203.0.113.10`。如果 VPS 不方便 clone，也可在开发机用 `bash scripts/package-native.sh dist/native` 打包，再把生成的单文件传到 VPS 安装。
 
-两种入口调用同一套安装逻辑。安装器通过 `apt`、`apk` 或 `dnf` 补齐缺失工具（含 Python 3.9+），从上游下载并校验固定 SHA-256。默认只下载 Xray、Caddy，以及小型的 Supervisor 和二维码组件；不需要系统级 Supervisor 服务，也不依赖 EPEL。**不关闭 SELinux，也不会修改 SSH、sysctl、防火墙或 swap。**
+两种入口调用同一套安装逻辑。安装器通过 `apt`、`apk` 或 `dnf` 补齐缺失工具（含 Python 3.9+），从上游下载并校验固定 SHA-256。默认只下载 Xray、Caddy，以及小型的 Supervisor 和二维码组件；不需要系统级 Supervisor 服务，也不依赖 EPEL。**不关闭 SELinux，也不会修改 SSH、sysctl 或 swap。** 防火墙默认不动，只有指定 `--firewall` 才启用宿主助手。
 
 - 默认节点 **443/TCP**，在云防火墙只放行实际启用的节点端口，不要放行面板端口。
 - 指定 `--domain edge.example.com` 时，域名 A 记录应指向 VPS 公网 IP；它是节点地址，不会把面板发布到公网。默认不需要 TCP 80。
@@ -42,7 +42,7 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@VPS
 VPS 运维命令：
 
 ```bash
-sudo edge-stack credentials       # 含密码，勿分享
+sudo edge-stack credentials       # 领取一次性认领码，在网页设置账号密码
 sudo edge-stack status
 sudo edge-stack health
 sudo edge-stack restart           # 读取 /etc/edge-stack/edge.env 重新生成配置
@@ -51,7 +51,7 @@ sudo edge-stack logs              # 各内核滚动日志
 
 安装通过健康检查后会设置开机启动。安装失败时保留文件，请以 root 排查：systemd 用 `systemctl status edge-stack` 和 `journalctl -u edge-stack -n 60`，Alpine 用 `rc-service edge-stack status` 和 `edge-stack logs`。修复并通过健康检查后，分别用 `systemctl enable edge-stack` 或 `rc-update add edge-stack default` 设置开机启动。
 
-备份前先停止服务（`systemctl stop edge-stack` 或 `rc-service edge-stack stop`），备份 `/etc/edge-stack` 和 `/var/lib/edge-stack`，再启动。归档含密钥、证书和数据库；停用后也不要直接删除数据目录。当前不自动升级或迁移原生安装。
+备份前先停止服务（`systemctl stop edge-stack` 或 `rc-service edge-stack stop`），备份 `/etc/edge-stack` 和 `/var/lib/edge-stack`，再启动。归档含密钥、证书和数据库；停用后也不要直接删除数据目录。已有原生安装用 [--upgrade](upgrade-2.1.zh-CN.md#免-docker)，保留配置并先备份；不自动迁移 Docker 数据。
 
 ## 发布安装脚本（维护者）
 

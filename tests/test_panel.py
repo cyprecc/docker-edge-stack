@@ -70,7 +70,7 @@ class PanelDeploymentTests(unittest.TestCase):
         self.assertEqual(c["caddy_http_port"], 8080)
         caddy = edge.caddy_config(c, "test-hash")
         private, public = caddy.split("https://edge.example.com:8443 {", 1)
-        self.assertIn("basic_auth", private)
+        self.assertIn("reverse_proxy unix/", private)
         self.assertIn("/healthz", private)
         self.assertIn("request>uri delete", private)
         self.assertNotIn("basic_auth", public)
@@ -81,6 +81,16 @@ class PanelDeploymentTests(unittest.TestCase):
         self.assertIn(f'root * "{self.data}/panel/sub"', public)
         self.assertIn("http://edge.example.com:8080 {\n    bind 127.0.0.1", public)
         self.assertNotIn(self.token, caddy)
+
+    def test_direct_ip_requires_sources_and_domain_uses_tls(self):
+        with self.assertRaises(edge.ConfigError):
+            self.config(EDGE_PANEL_ACCESS="direct", EDGE_PANEL_ALLOW="0.0.0.0/0")
+        direct = self.config(EDGE_PANEL_ACCESS="direct", EDGE_PANEL_ALLOW="192.0.2.25")
+        self.assertEqual(direct["panel_url"], "http://203.0.113.10:2087/")
+        self.assertIn("not remote_ip 127.0.0.1 ::1 192.0.2.25/32", edge.caddy_config(direct, ""))
+        domain = self.config(EDGE_PANEL_ACCESS="direct", EDGE_PANEL_ALLOW="192.0.2.25", EDGE_DOMAIN="edge.example.com")
+        self.assertEqual(domain["panel_url"], "https://edge.example.com:2087/")
+        self.assertTrue(domain["acme_enabled"])
 
     def test_legacy_detection_and_explicit_migration(self):
         self.data.mkdir()
@@ -118,7 +128,8 @@ class PanelDeploymentTests(unittest.TestCase):
         self.assertIn("respond /healthz 404", caddy)
         self.assertNotIn("bind 127.0.0.1", caddy)
         self.assertIn("reverse_proxy unix//run/edge-manager/http.sock", caddy)
-        self.assertIn("basic_auth", caddy)
+        self.assertIn("header_up X-Edge-HTTPS 1", caddy)
+        self.assertNotIn("basic_auth", caddy)
         self.assertNotIn("path_regexp", caddy)
 
     @unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL")
@@ -272,6 +283,8 @@ class CaddySyntaxTests(unittest.TestCase):
         for env in (
             {},
             {"EDGE_PANEL_ACCESS": "public"},
+            {"EDGE_PANEL_ACCESS": "direct", "EDGE_PANEL_ALLOW": "192.0.2.25"},
+            {"EDGE_PANEL_ACCESS": "direct", "EDGE_PANEL_ALLOW": "192.0.2.25", "EDGE_DOMAIN": "edge.example.com"},
             {"EDGE_PANEL_ACCESS": "public", "EDGE_PANEL_PORT": "2443"},
             {"EDGE_PANEL_ACCESS": "public", "EDGE_DOMAIN": "edge.example.com"},
             {"EDGE_DOMAIN": "edge.example.com", "EDGE_SUBSCRIPTION_PORT": "8443", "EDGE_NGINX_FORWARD": "1"},

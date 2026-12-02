@@ -12,7 +12,9 @@ backups
 LICENSE
 SECURITY.md
 CHANGELOG.md
-scripts
+scripts/*
+!scripts/setup-firewall.sh
+!scripts/edge-firewall.py
 native
 install-native.sh
 examples

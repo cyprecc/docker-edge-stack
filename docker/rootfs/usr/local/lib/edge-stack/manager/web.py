@@ -1,4 +1,4 @@
-"""Small server-rendered console. Caddy authenticates over a private Unix socket."""
+"""Same-origin console served through a private Unix socket."""
 from __future__ import annotations
 
 import datetime as dt
@@ -14,8 +14,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import edge
-from manager import exports, store
-from manager.service import FIELDS, Manager
+from manager import exports, presets, store
+from manager.access import Access
+from manager.auth import Auth
+from manager.service import FIELDS, Manager, listeners
 from manager.store import Error
 
 PREFIX = "/manage/"
@@ -67,7 +69,9 @@ class Console(HTTPServer):
 
     def __init__(self, manager: Manager):
         self.manager = manager
+        self.auth = Auth(manager.data)
         self.secret = secrets.token_bytes(32)
+        self.login_attempts = {}
         self.template = (WEB_ROOT / "layout.html").read_text(encoding="utf-8")
         self.assets = {
             "/console.css": ("text/css; charset=utf-8", (WEB_ROOT / "console.css").read_bytes()),
@@ -76,7 +80,7 @@ class Console(HTTPServer):
         super().__init__(str(SOCKET), Handler)
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(Access, BaseHTTPRequestHandler):
     server: Console
 
     def setup(self):
@@ -101,13 +105,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def page(self, title: str, section: str, body: str, status: int = 200):
+    def page(self, title: str, section: str, body: str, status: int = 200, *, guest=False):
         nav = "".join(
             f'<a href="{PREFIX}{url}"{aria}>{NAV_ICONS[url]}<span>{name}</span></a>'
             for name, url in (("概览", ""), ("入站", "inbounds"), ("设备", "devices"), ("域名", "domain"), ("版本", "history"))
             for aria in (' aria-current="page"' if url == section else "",)
         )
-        content = self.server.template.replace("{{TITLE}}", title).replace("{{NAV}}", nav).replace("{{BODY}}", body)
+        logout = (f'<form class="logout" action="{PREFIX}logout" method="post">'
+                  f'{hidden("token", self.csrf("logout"))}<button type="submit" class="secondary">退出登录</button></form>')
+        content = (self.server.template.replace("{{TITLE}}", title).replace("{{NAV}}", "" if guest else nav)
+                   .replace("{{LAYOUT}}", "guest" if guest else "console")
+                   .replace("{{LOGOUT}}", "" if guest else logout).replace("{{BODY}}", body))
         self.send(status, content)
 
     def error_page(self, exc: Error):
@@ -120,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def form(self, operation: str, revision: int, controls: str, button: str, *,
              secondary=False, danger=False) -> str:
-        token = store.preview_token(self.server.secret, "preview", revision, {})
+        token = self.csrf("preview", revision)
         style = " danger" if danger else " secondary" if secondary else ""
         css = f' class="{style.strip()}"' if style else ""
         return (f'<form action="{PREFIX}preview" method="post">' + hidden("operation", operation)
@@ -130,9 +138,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         try:
-            if path in self.server.assets:
-                content_type, body = self.server.assets[path]
+            if path.startswith(PREFIX) and path[len(PREFIX) - 1:] in self.server.assets:
+                content_type, body = self.server.assets[path[len(PREFIX) - 1:]]
                 return self.send(200, body, content_type)
+            if not self.logged_in():
+                _, claim = self.server.auth.identity()
+                destination = PREFIX + ("setup" if claim else "login")
+                return self.account_page(bool(claim)) if path == destination else self.redirect(destination)
+            if not path.startswith(PREFIX):
+                return self.download(path)
+            if path in ("/manage/setup", "/manage/login"):
+                return self.redirect(PREFIX)
+            path = path[len(PREFIX) - 1:]
             match = re.fullmatch(r"/devices/([a-f0-9]{32})(?:/([a-z0-9]+))?", path)
             if match:
                 return self.device_export(*match.groups())
@@ -143,6 +160,17 @@ class Handler(BaseHTTPRequestHandler):
             self.error_page(exc)
 
     do_HEAD = do_GET
+
+    def download(self, path: str):
+        if path == "/":
+            return self.send(200, (self.manager.data / "panel/index.html").read_bytes())
+        qr = re.fullmatch(r"/qr/(?:vless|ss|hy2|sub)\.png", path)
+        sub = re.fullmatch(r"/sub/[0-9a-fA-F]{16,64}(?:\.qx\.txt|\.txt|\.yaml)", path)
+        if qr or sub:
+            file = self.manager.data / "panel" / path.lstrip("/")
+            if file.is_file():
+                return self.send(200, file.read_bytes(), "image/png" if qr else "text/plain; charset=utf-8")
+        raise Error("没有这个页面。", 404)
 
     def screen(self, path: str):
         number, state, revoked, history = self.manager.snapshot()
@@ -158,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
             if runtime["panel_access"] == "public":
                 access_label = "域名直连" if runtime.get("domain") else "IP 直连"
             else:
-                access_label = {"private": "SSH 隧道", "legacy": "公网直达"}[runtime["panel_access"]]
+                access_label = {"private": "SSH 隧道", "direct": "限制来源直连"}[runtime["panel_access"]]
             bound = runtime.get("domain", "")
             domain_cell = escape(bound) if bound else f'<a href="{PREFIX}domain">未绑定，去绑定</a>'
             protocols = "".join(f'<span class="chip">{store.PROTOCOLS[kind][0]}</span>' for kind in templates)
@@ -197,18 +225,36 @@ class Handler(BaseHTTPRequestHandler):
                             f'<td class="mono">{item["port"]}/{store.socket_label(kind)}</td><td>{status}</td>'
                             f'<td><div class="actions">{action}</div></td></tr>')
             saved = table(("名称", "协议", "端口", "状态", "操作"), "".join(rows))
-            options = "".join(f'<option value="{kind}">{store.PROTOCOLS[kind][0]} / {store.socket_label(kind)}</option>'
+            try:
+                suggested = presets.recommendations(runtime, state, listeners())
+            except Error:
+                suggested = {}
+            options = "".join(f'<option value="{kind}" data-port="{suggested.get(kind, ("",))[0] or ""}" '
+                              f'data-details="{escape(presets.details(kind, runtime))}">{store.PROTOCOLS[kind][0]}</option>'
                               for kind in templates)
+            first = templates[0]
+            port = suggested.get(first, ("",))[0] or ""
             form = self.form("inbound", number, f'''
-                <div class="fields"><label>入站名称<input name="name" required maxlength="48" placeholder="例如：家庭设备"></label>
-                <label>协议<select name="protocol">{options}</select></label>
-                <label>端口<input name="port" type="number" min="1" max="65535" placeholder="例如：2443" required></label></div>''', "预览新入站")
+                <div class="wizard" data-wizard>
+                  <div class="template-banner"><span class="eyebrow">本机推荐 · {presets.REVISION}</span>
+                    <p data-details aria-live="polite">{escape(presets.details(first, runtime))}</p></div>
+                  <div class="fields"><label>节点名称<input name="name" required maxlength="48" value="{store.PROTOCOLS[first][0]}"></label>
+                    <label>协议<select name="protocol">{options}</select></label>
+                    <label>端口<input name="port" type="number" min="1" max="65535" value="{port}" required></label>
+                    <label>首台设备<input name="first_device" maxlength="48" value="我的设备" placeholder="留空仅创建入站"></label>
+                  </div>
+                  <details class="tune"><summary>高级参数</summary>
+                    <label>WebSocket 路径（仅 WS，留空自动生成）<input name="path" maxlength="96" placeholder="/ws/…"></label>
+                    <p class="muted">证书、REALITY 目标等继承部署设置；每台设备的凭据自动生成。</p>
+                  </details>
+                  <p class="muted">推荐根据已启用内核、本机端口和已保存配置得出；不会自动获取第三方目标，也不承诺线路不被封。</p>
+                </div>''', "预览并创建节点")
+            firewall = self.manager.firewall_status()
             self.page("入站", "inbounds", f'''
-                <p class="subtitle">旧节点和订阅保持原样。托管入站添加设备后才开始监听。</p>
-                <section class="box">{saved}</section>
-                <section class="box" id="new"><h2>新建入站</h2>
-                <p class="muted">只列出已启用内核的协议。传统 Shadowsocks AEAD 每个入站只能有一个有效设备。</p>
-                <p class="muted">后台不会自动修改防火墙或云安全组。</p>{form}</section>''')
+                <section class="box wizard-panel" id="new"><span class="eyebrow">节点向导</span><h2>新建节点</h2>
+                <p class="subtitle">推荐参数已填好。保留首台设备，即可在确认后直接导入。</p>
+                <p class="muted">{escape(firewall)}</p>{form}</section>
+                <section class="box"><h2>已保存的入站</h2>{saved}</section>''')
         elif path == "/devices":
             inbound_map = {item["id"]: item for item in inbounds}
             rows = []
@@ -237,11 +283,11 @@ class Handler(BaseHTTPRequestHandler):
             bound = runtime.get("domain", "")
             manage_url = f'{escape(runtime["panel_url"])}manage/'
             verb = "更换域名" if bound else "绑定域名"
-            access_note = ("后台仍只监听回环，通过 SSH 隧道访问，不要放行后台端口。"
-                           if runtime["panel_access"] == "private" else
-                           "公网后台建议仅允许运维 IP 访问；请验证证书后再输入密码。")
+            access_note = {"private": "后台只监听回环，请使用 SSH 隧道。",
+                           "direct": "后台仅向允许的管理 IP 开放；无域名时仅在可信网络使用 HTTP。",
+                           "public": "请验证后台的 TLS 证书后再输入密码。"}[runtime["panel_access"]]
             acme_note = (" 域名证书签发和续期需要公网 TCP 80。"
-                         if runtime["panel_access"] == "public" or runtime["subscription_port"] else "")
+                         if runtime["panel_access"] != "private" or runtime["subscription_port"] else "")
             status = f'''<section class="box"><h2>当前配置</h2><dl>
                 <dt>域名</dt><dd class="mono">{escape(bound) or "未绑定"}</dd>
                 <dt>后台地址</dt><dd class="mono">{manage_url}</dd>
@@ -249,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
                 <p class="muted">{access_note}{acme_note}</p></section>'''
             form = f'''<section class="box"><h2>{verb}</h2>
                 <p class="muted">先把域名的 A 记录指向本机 IP <span class="mono">{escape(runtime["public_ip"])}</span>。绑定后请重新导入使用新地址的节点配置。</p>
-                <form action="{PREFIX}domain" method="post"><div class="fields">
+                <form action="{PREFIX}domain" method="post">{hidden("token", self.csrf("domain"))}<div class="fields">
                 <label>域名<input name="domain" required maxlength="253" placeholder="proxy.example.com"></label></div>
                 <button type="submit">预览绑定</button></form></section>'''
             self.page("域名", "domain", status + form)
@@ -322,6 +368,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         try:
+            if path in ("/manage/setup", "/manage/login"):
+                return self.account_submit(path)
+            if not self.logged_in():
+                return self.redirect(PREFIX)
+            if path == "/manage/logout":
+                if not self.matches(self.csrf("logout"), self.fields().get("token", "")):
+                    raise Error("退出请求已过期。", 403)
+                self.server.auth.logout(self.session)
+                return self.redirect(PREFIX + "login", "")
+            if not path.startswith(PREFIX):
+                raise Error("没有这个操作。", 404)
+            path = path[len(PREFIX) - 1:]
             if path == "/domain":
                 return self.domain_preview()
             if path == "/domain-apply":
@@ -335,15 +393,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise Error("操作或版本无效。")
             revision = int(revision)
             values = {key: form.get(key, "") for key in FIELDS[operation]}
-            check = store.preview_token(self.server.secret, "preview" if path == "/preview" else operation,
-                                        revision, {} if path == "/preview" else values)
+            check = self.csrf("preview" if path == "/preview" else operation, revision,
+                              {} if path == "/preview" else values)
             token = form.get("token", "")
             if not re.fullmatch(r"[0-9a-f]{64}", token) or not hmac.compare_digest(check, token):
                 raise Error("表单已失效或未经预览。请重新打开页面。", 403)
             if path == "/preview":
                 summary, impact = self.manager.preview(revision, operation, values)
                 inputs = hidden("operation", operation) + hidden("revision", revision)
-                inputs += hidden("token", store.preview_token(self.server.secret, operation, revision, values))
+                inputs += hidden("token", self.csrf(operation, revision, values))
                 inputs += "".join(hidden(key, value) for key, value in values.items())
                 destination = self.destination(operation)
                 return self.page("应用前确认", "", f'''
@@ -351,11 +409,8 @@ class Handler(BaseHTTPRequestHandler):
                     <p>{escape(impact)}</p>
                     <div class="actions"><form action="{PREFIX}apply" method="post">{inputs}
                     <button type="submit">确认应用</button></form><a href="{destination}">取消</a></div></section>''')
-            self.manager.apply(revision, operation, values)
-            self.send_response(303)
-            self.send_header("Location", self.destination(operation))
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            device = self.manager.apply(revision, operation, values)
+            return self.redirect(f"{PREFIX}devices/{device}" if device else self.destination(operation))
         except Error as exc:
             self.error_page(exc)
 
@@ -366,6 +421,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def domain_preview(self):
         form = self.fields()
+        if not self.matches(self.csrf("domain"), form.get("token", "")):
+            raise Error("表单已失效。", 403)
         domain = form.get("domain", "").strip().rstrip(".").lower()
         if not edge.valid_domain(domain):
             raise Error("域名格式不正确，请输入形如 proxy.example.com 的域名。")
@@ -377,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
         if ip not in addresses:
             found = ", ".join(sorted(addresses))
             raise Error(f"{domain} 目前解析到 {found}，不是本机 IP {ip}。请先把 A 记录指向本机 IP，等解析生效后再试。")
-        token = store.preview_token(self.server.secret, "bind-domain", 0, {"domain": domain})
+        token = self.csrf("bind-domain", fields={"domain": domain})
         runtime = self.manager.runtime
         panel = runtime["panel_url"] if runtime["panel_access"] == "private" else edge.make_url("https", domain, runtime["panel_port"])
         return self.page("绑定前确认", "", f'''
@@ -392,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
         form = self.fields()
         domain = form.get("domain", "").strip().rstrip(".").lower()
         token = form.get("token", "")
-        check = store.preview_token(self.server.secret, "bind-domain", 0, {"domain": domain})
+        check = self.csrf("bind-domain", fields={"domain": domain})
         if not re.fullmatch(r"[0-9a-f]{64}", token) or not hmac.compare_digest(check, token):
             raise Error("确认信息已失效，请重新提交域名。", 403)
         daemons = self.manager.bind_domain(domain)

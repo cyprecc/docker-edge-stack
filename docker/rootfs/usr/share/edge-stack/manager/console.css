@@ -426,7 +426,23 @@ td form button.danger:hover { box-shadow: 0 4px 12px -6px rgba(220, 38, 38, .55)
 @keyframes toast-in { from { opacity: 0; transform: translateY(12px) scale(.96); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(8px) scale(.97); } }
 
-/* centered confirmation card */
+/* Onboarding and a predictable, editable node wizard. */
+.guest { display: grid; grid-template-columns: 1fr; place-items: center; padding: 1.5rem; }
+.guest aside, .guest .page-head { display: none; }
+.guest main { width: min(100%, 30rem); padding: 0; }
+.access-card { overflow: hidden; position: relative; padding: clamp(1.4rem, 5vw, 2.4rem); }
+.access-card::before { content: ''; position: absolute; inset: 0 0 auto; height: .25rem; background: var(--gradient); }
+.access-mark { display: grid; place-items: center; width: 3rem; aspect-ratio: 1; border-radius: 1rem; background: var(--gradient); color: white; font-size: 1.65rem; font-weight: 750; margin-bottom: 1.2rem; }
+.access-form, .wizard { display: grid; gap: 1rem; }
+.access-form button { width: 100%; margin-top: .4rem; }
+.access-card .muted { margin: 0; }
+.logout button { width: 100%; }
+.wizard-panel { background: linear-gradient(145deg, var(--accent-soft), transparent 58%), var(--surface); }
+.template-banner { border-radius: .85rem; border: 1px solid var(--line); padding: .8rem 1rem; background: var(--surface-2); }
+.template-banner p { margin: .15rem 0 0; overflow-wrap: anywhere; }
+.tune { padding: .8rem 1rem; border: 1px solid var(--line); border-radius: .85rem; }
+.tune summary { cursor: pointer; font-weight: 650; }
+.tune[open] summary { margin-bottom: .8rem; }
 .box.confirm { max-width: 38rem; }
 
 @media (prefers-reduced-motion: reduce) {

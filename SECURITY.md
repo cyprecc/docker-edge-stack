@@ -17,8 +17,12 @@ Do not paste any of the following into an issue, pull request, chat, or log:
 EdgeStack is a self-hosted proxy panel. It is designed for a single trusted
 operator, not as a multi-tenant control plane.
 
-- **Panel access** uses Basic Auth on loopback for new installations, regardless
-  of the address advertised in node links. Access it through an SSH tunnel.
+- **Panel access** defaults to loopback for new installations. A one-time code
+  claims the account; subsequent browser sessions expire after seven days and
+  are revocable. Passwords are salted and hashed. Use an SSH tunnel or HTTPS.
+  Plain HTTP by IP requires an explicit source allowlist; the allowlist does
+  not protect against interception on an untrusted network. Legacy Basic Auth
+  exists only to preserve previous deployments.
   The Docker installer's explicit `--panel-access public` publishes the HTTPS
   console: restrict the source addresses in your cloud firewall and verify the
   certificate before sending credentials. Existing public/legacy panels are
@@ -55,8 +59,10 @@ operator, not as a multi-tenant control plane.
 - **Native deployment** runs under the dedicated `edgestack` account with only
   `CAP_NET_BIND_SERVICE` effective, on systemd or Alpine OpenRC. Its settings and credentials stay in `/etc/edge-stack`
   and `/var/lib/edge-stack`; it defaults to the same loopback panel and ACLs.
-- **Host changes** are opt-in: `--hardening` for host tuning and `--firewall`
-  to add rules to an already-active host firewall. Review the settings first.
+- **Host changes** are opt-in. `--firewall` can install a root-owned host helper
+  for active UFW or firewalld. It verifies that the requested high TCP/UDP ports
+  have listeners owned by the deployment and never opens the management port.
+  Review the settings before enabling it. `--hardening` is separate.
   SSH password authentication is only changed when hardening is requested,
   `EDGE_SSH_DISABLE_PASSWORD=1` is set, the root authorized-keys file has a
   non-comment entry and the generated sshd configuration passes validation.

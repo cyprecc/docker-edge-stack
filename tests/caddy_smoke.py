@@ -1,7 +1,9 @@
 """Test real Caddy bindings and routes with a temporary, local-only CA."""
-import base64
 import http.client
-import importlib.util
+import re
+import sys
+import threading
+from urllib.parse import urlencode
 import os
 import socket
 import ssl
@@ -14,9 +16,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = Path(os.environ.get("EDGE_TEST_MODULE", ROOT / "docker/rootfs/usr/local/lib/edge-stack/edge.py"))
-spec = importlib.util.spec_from_file_location("edge", MODULE)
-edge = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(edge)
+sys.path.insert(0, str(MODULE.parent))
+import edge
+from manager import web
+from manager.auth import Auth
+from manager.service import Manager
 
 
 def free_ports(count):
@@ -30,7 +34,7 @@ def free_ports(count):
             sock.close()
 
 
-def fetch(port, path, *, tls=False, host=None, auth=None, trust=None):
+def fetch(port, path, *, tls=False, host=None, trust=None, cookie="", form=None, capture=None):
     cls = http.client.HTTPSConnection if tls else http.client.HTTPConnection
     kwargs = {"context": trust} if tls else {}
     address = "127.0.0.1"
@@ -39,13 +43,17 @@ def fetch(port, path, *, tls=False, host=None, auth=None, trust=None):
         # while running TLS verification against the documentation hostname.
         address = host
     headers = {"Host": f"{host}:{port}"} if host else {}
-    if auth:
-        headers["Authorization"] = auth
+    if cookie:
+        headers["Cookie"] = cookie
+    if form:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
     with patch("socket.getaddrinfo", side_effect=lambda *a, **k: resolver("127.0.0.1", *a[1:], **k)):
         conn = cls(address, port, timeout=2, **kwargs)
         try:
-            conn.request("GET", path, headers=headers)
+            conn.request("POST" if form else "GET", path, urlencode(form) if form else None, headers=headers)
             response = conn.getresponse()
+            if capture is not None:
+                capture.update(response.getheaders())
             return response.status, response.read()
         finally:
             conn.close()
@@ -74,9 +82,9 @@ def check(data):
     # is covered by syntax tests and must be exercised on a real VPS too.
     with patch.object(edge, "DATA", data), patch.dict(os.environ, config, clear=True):
         c = edge.build_config(secrets)
-    password_hash = edge.caddy_hash(secrets["panel_password"])
-    with patch.object(edge, "DATA", data):
-        rendered = edge.caddy_config(c, password_hash)
+    sock = data / "manager.sock"
+    with patch.object(edge, "DATA", data), patch.object(edge, "MANAGER_SOCKET", sock):
+        rendered = edge.caddy_config(c, "")
     rendered = rendered.replace(edge._acme_tls(c).rstrip(), "    tls internal")
     rendered = rendered.replace("    admin off\n", "    admin off\n    skip_install_trust\n", 1)
     path = data / "Caddyfile"
@@ -86,6 +94,16 @@ def check(data):
     (data / f"panel/sub/{token}.txt").write_text("subscription-smoke")
     (data / "secrets.json").write_text("never-public")
     trust_file = data / "caddy/storage/pki/authorities/local/root.crt"
+    edge.write_json(data / "runtime.json", c, 0o600)
+    auth = Auth(data)
+    auth.initialize()
+    manager_root = Path("/usr/share/edge-stack/manager")
+    if not manager_root.is_dir():
+        manager_root = ROOT / "docker/rootfs/usr/share/edge-stack/manager"
+    with patch.object(web, "SOCKET", sock), patch.object(web, "WEB_ROOT", manager_root):
+        console = web.Console(Manager(data))
+    thread = threading.Thread(target=console.serve_forever, daemon=True)
+    thread.start()
     with (data / "caddy.log").open("w+") as logs:
         proc = subprocess.Popen(["caddy", "run", "--config", str(path), "--adapter", "caddyfile"],
                                 stdout=logs, stderr=logs,
@@ -103,11 +121,20 @@ def check(data):
                 time.sleep(0.2)
             else:
                 raise TimeoutError("Caddy did not start")
-            assert fetch(panel, "/")[0] == 401
-            auth = "Basic " + base64.b64encode(f"admin:{secrets['panel_password']}".encode()).decode()
-            assert fetch(panel, "/", auth=auth) == (200, b"private-panel-smoke")
-            assert fetch(panel, f"/sub/{token}.txt")[0] == 401
-            assert fetch(panel, f"/sub/{token}.txt", auth=auth) == (200, b"subscription-smoke")
+            assert fetch(panel, "/")[0] == 303
+            assert fetch(panel, f"/sub/{token}.txt")[0] == 303
+            _, page = fetch(panel, "/manage/setup")
+            csrf = re.search(rb'name="token" value="([0-9a-f]{64})"', page)[1].decode()
+            headers = {}
+            assert fetch(panel, "/manage/setup", capture=headers, form={
+                "token": csrf, "code": auth.identity()[1], "username": "owner", "password": "test-password-1234",
+                "confirm": "test-password-1234",
+            })[0] == 303
+            assert "Max-Age=604800" in headers["Set-Cookie"] and "HttpOnly" in headers["Set-Cookie"]
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            assert fetch(panel, "/manage/", cookie=cookie)[0] == 200
+            assert fetch(panel, "/", cookie=cookie) == (200, b"private-panel-smoke")
+            assert fetch(panel, f"/sub/{token}.txt", cookie=cookie) == (200, b"subscription-smoke")
             trust = ssl.create_default_context(cafile=str(trust_file))
 
             def public(path):
@@ -140,6 +167,9 @@ def check(data):
         finally:
             proc.terminate()
             proc.wait(timeout=8)
+            console.shutdown()
+            console.server_close()
+            thread.join(timeout=2)
     for line in (data / "caddy.log").read_text().splitlines():
         assert token not in line, "subscription token entered Caddy output"
     print("Caddy loopback, authentication, public subscription and logging smoke test passed")

@@ -12,8 +12,10 @@ keep the console on loopback; access it through an SSH tunnel.
 
   --ip PUBLIC_IPV4        pin this public IPv4 (normally auto-detected)
   --domain DNS_NAME       advertise this DNS name instead of the IP
-  --panel-access MODE     private (fresh install), public or legacy
-                          public opts into a directly reachable HTTPS console
+  --panel-access MODE     private (fresh install), direct, public or legacy
+                          direct: HTTP by IP, HTTPS with a domain; requires --panel-allow
+                          public: directly reachable HTTPS
+  --panel-allow IP/CIDR   trusted operator sources, comma-separated
   --protocols LIST        vless,ss2022,hysteria2 or all (default: vless)
                           vless also enables Trojan and TLS/WebSocket templates
                           ss2022 also enables the traditional AEAD template
@@ -23,30 +25,36 @@ keep the console on loopback; access it through an SSH tunnel.
   --hy2-port PORT         initial Hysteria2 UDP port (default: 443)
   --dir ABSOLUTE_PATH      host data directory (default: /opt/edge-stack)
   --name NAME             container name (default: edge-stack)
-  --image IMAGE           deployment image (default: holliscc/edge-stack:2.0.3)
+  --image IMAGE           deployment image (default: holliscc/edge-stack:2.1.0)
+  --upgrade               replace the managed container, keeping deployment settings and data
+  --firewall              enable the optional host helper (requires Python 3 and ss)
 
 Creates one container and keeps its data on the host. Does not change DNS,
-Nginx, cloud security groups, or the firewall. Refuses to replace an existing
-container; use the documented upgrade procedure to preserve its environment.
+Nginx, cloud security groups, or the firewall. An existing container is
+only replaced with the explicit --upgrade option; a private backup is kept.
 EOF
 }
 
 die() { printf 'edge-install: %s\n' "$*" >&2; exit 1; }
 install_dir=/opt/edge-stack
 name=edge-stack
-image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.0.3}"
+image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.1.0}"
 # Empty overrides let the runtime select fresh defaults or reuse installed policy.
 protocols= panel= access=
-ip= domain= vless= ss= hy2=
+ip= domain= vless= ss= hy2= panel_allow=
+upgrade=0 overrides=0 firewall=0
 while (($#)); do
   case "$1" in
     -h|--help) usage; exit 0 ;;
-    --ip|--domain|--protocols|--panel-port|--vless-port|--ss-port|--hy2-port|--dir|--name|--image|--panel-access)
+    --upgrade) upgrade=1; shift ;;
+    --firewall) firewall=1; shift ;;
+    --ip|--domain|--protocols|--panel-port|--vless-port|--ss-port|--hy2-port|--dir|--name|--image|--panel-access|--panel-allow)
       [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value"
+      case "$1" in --image|--name) ;; *) overrides=1 ;; esac
       case "$1" in
         --ip) ip="$2" ;; --domain) domain="$2" ;; --protocols) protocols="$2" ;;
         --panel-port) panel="$2" ;; --vless-port) vless="$2" ;; --ss-port) ss="$2" ;; --hy2-port) hy2="$2" ;;
-        --dir) install_dir="$2" ;; --name) name="$2" ;; --image) image="$2" ;; --panel-access) access="$2" ;;
+        --dir) install_dir="$2" ;; --name) name="$2" ;; --image) image="$2" ;; --panel-access) access="$2" ;; --panel-allow) panel_allow="$2" ;;
       esac
       shift 2 ;;
     *) die "unknown option: $1 (use --help)" ;;
@@ -56,7 +64,7 @@ for port in "$panel" "$vless" "$ss" "$hy2"; do
   [[ -z "$port" ]] && continue
   [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || die "ports must be numbers from 1 to 65535"
 done
-[[ -z "$access" || "$access" =~ ^(private|public|legacy)$ ]] || die "--panel-access must be private, public or legacy"
+[[ -z "$access" || "$access" =~ ^(private|direct|public|legacy)$ ]] || die "--panel-access must be private, direct, public or legacy"
 [[ "$install_dir" == /* && "$install_dir" != / && "$install_dir" != *:* ]] || die '--dir must be an absolute host directory without a colon'
 [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid container name"
 [[ "$image" != -* && "$image" != *[[:space:]]* ]] || die "invalid image reference"
@@ -69,36 +77,71 @@ fi
 [[ "$endpoint" == unix://* ]] || die "use the VPS's local Unix-socket Docker daemon"
 engine_os="$(docker info --format '{{.OSType}}')" || die 'start the local Docker daemon and use root or an authorized user'
 [[ "$engine_os" == linux ]] || die 'use Docker Engine on the Linux VPS'
-if docker container inspect "$name" >/dev/null 2>&1; then die "container $name already exists; use the upgrade procedure"; fi
+if (( upgrade )); then
+  (( overrides == 0 )) || die 'with --upgrade only --image, --name and --firewall may be specified'
+  docker container inspect "$name" >/dev/null 2>&1 || die 'no existing EdgeStack container'
+  project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$name")"
+  [[ -z "$project" || "$project" == '<no value>' ]] || die 'use the Compose upgrade instructions for this container'
+  install_dir="$(docker inspect -f '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$name")"
+  [[ -n "$install_dir" && -d "$install_dir" ]] || die 'expected a bind-mounted /data directory'
+  [[ "$(docker inspect -f '{{index .Config.Labels "io.edgestack.manager"}}' "$name")" == 3 ]] || die 'existing container is not an EdgeStack 2.x installation'
+else
+  if docker container inspect "$name" >/dev/null 2>&1; then die "container $name already exists; use --upgrade"; fi
+  install_dir="$install_dir/data"
+fi
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
 label="$(docker image inspect -f '{{index .Config.Labels "io.edgestack.manager"}}' "$image")"
 [[ "$label" == 3 ]] || die "use a published EdgeStack 2.0 image; older images will not install safely"
 
 args=(--network host --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true
-      -e EDGE_PANEL_ACCESS="$access" -e EDGE_DOMAIN="$domain" -e EDGE_PUBLIC_IP="$ip"
+      -e EDGE_PANEL_ACCESS="$access" -e EDGE_PANEL_ALLOW="$panel_allow" -e EDGE_DOMAIN="$domain" -e EDGE_PUBLIC_IP="$ip"
       -e EDGE_PROTOCOLS="$protocols" -e EDGE_PANEL_PORT="$panel" -e EDGE_SUBSCRIPTION_PORT=0
       -e EDGE_VLESS_PORT="$vless" -e EDGE_SS_PORT="$ss" -e EDGE_HY2_PORT="$hy2")
 # --mount does not offer SELinux relabeling on all Engine versions. The named
 # host directory is private to EdgeStack, so use :Z only on SELinux hosts.
-[[ ! -L "$install_dir/data" ]] || die 'the data directory must not be a symlink'
-(umask 077; mkdir -p -- "$install_dir/data")
-data=(-v "$install_dir/data:/data")
+[[ ! -L "$install_dir" && "$install_dir" != *:* ]] || die 'use a dedicated data directory without a colon or symlink'
+(umask 077; mkdir -p -- "$install_dir")
+data=(-v "$install_dir:/data")
 if [[ -e /sys/fs/selinux/enforce ]]; then
-  data=(-v "$install_dir/data:/data:Z")
+  data=(-v "$install_dir:/data:Z")
 fi
-docker run --rm "${data[@]}" "${args[@]}" --entrypoint python3 "$image" /usr/local/lib/edge-stack/edge.py install-preflight
+backup=
+if (( upgrade )); then
+  backup="${name}-before-$(date +%Y%m%d%H%M%S)"
+  docker stop "$name" >/dev/null
+  backup_file="$(dirname -- "$install_dir")/$backup.tar.gz"
+  (umask 077; tar -czf "$backup_file" -C "$install_dir" .) || { docker start "$name" >/dev/null; die 'backup failed; kept the previous container'; }
+  docker rename "$name" "$backup"
+  args=(--network host --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true)
+  while IFS= read -r entry; do
+    case "$entry" in EDGE_*=*) args+=(-e "$entry") ;; esac
+  done < <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$backup")
+  printf 'Previous container: %s; private state backup: %s\n' "$backup" "$backup_file"
+else
+  docker run --rm "${data[@]}" "${args[@]}" --entrypoint python3 "$image" /usr/local/lib/edge-stack/edge.py install-preflight
+fi
 
 docker run -d --name "$name" --restart unless-stopped --stop-timeout 30 \
   --log-driver json-file --log-opt max-size=20m --log-opt max-file=3 \
   "${data[@]}" "${args[@]}" "$image" >/dev/null
 
-echo "Starting $name…"
+echo "Starting ${name}…"
 for ((attempt=1; attempt<=70; attempt++)); do
   if docker exec "$name" edge-healthcheck >/dev/null 2>&1; then
     docker exec "$name" edge info
-    printf 'Console login: docker exec %s edge credentials\n' "$name"
-    printf 'Data is in %s/data\n' "$install_dir"
+    printf 'First setup code / username: docker exec %s edge credentials\n' "$name"
+    printf 'Data is in %s\n' "$install_dir"
+    if (( firewall )); then
+      work="$(mktemp -d)"
+      trap 'rm -rf -- "$work"' EXIT
+      for file in setup-firewall.sh edge-firewall.py; do
+        docker run --rm --network none --entrypoint cat "$image" "/usr/local/share/edge-stack/host/$file" > "$work/$file"
+      done
+      bash "$work/setup-firewall.sh" "$install_dir"
+    else
+      printf '%s\n' 'Use --firewall or the standalone host helper for managed node ports.'
+    fi
     exit 0
   fi
   running="$(docker container inspect -f '{{.State.Running}}' "$name")"

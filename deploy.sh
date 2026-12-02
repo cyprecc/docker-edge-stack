@@ -39,7 +39,8 @@ Usage:
 Public entry:
   --domain DOMAIN          Advertise this DNS name instead of the public IPv4
   --ip IP                  Advertise this IPv4 (use for NAT or multiple addresses)
-  --panel-access MODE      private (default) or legacy (old public panel)
+  --panel-access MODE      private (default), direct with --panel-allow, or legacy
+  --panel-allow IP/CIDR    trusted management sources, comma-separated
   --panel-port PORT        Private panel port (default 2087/TCP)
   --subscription-port PORT Separate public HTTPS subscription; requires --domain
                            and a private panel. Set 0 to disable it.
@@ -50,8 +51,8 @@ Public entry:
   --ss-port PORT           Shadowsocks 2022 TCP+UDP port (domain 9443, IP 8443)
   --hy2-port PORT          Hysteria2 UDP port (default 443)
   --caddy-port PORT        Caddy ACME HTTP port (domain 80, or 8080 behind Nginx)
-  --panel-user USER        Panel Basic Auth user (default admin)
-  --panel-password PASS    Panel password override (prefer the hidden prompt)
+  --panel-user USER        Legacy Basic Auth only; new admins are set on first login
+  --panel-password PASS    Legacy Basic Auth only
   --sni HOST               REALITY camouflage SNI (default www.quadranet.com)
   --dest HOST:PORT         REALITY destination (default: the chosen SNI on port 443)
   --node-prefix NAME       Node name prefix (default EDGE)
@@ -67,7 +68,7 @@ Behaviour:
   --reconfigure            Prompt again using the current .env as defaults
   --hardening              Opt in to host tuning and SSH/fail2ban hardening
   --no-hardening           Skip host tuning (default)
-  --firewall               Opt in to adding ports to an active host firewall
+  --firewall               Opt in to active UFW/firewalld and managed node rules
   --no-firewall            Leave the firewall untouched (default)
   --install-docker         Opt in to Docker installation via apt/apk; on Oracle
                            Linux enable Docker's RHEL repository first
@@ -93,6 +94,7 @@ OPT_EMAIL=""; OPT_EMAIL_SET=0
 OPT_IP=""; OPT_IP_SET=0
 OPT_PANEL_PORT=""; OPT_PANEL_PORT_SET=0
 OPT_PANEL_ACCESS=""; OPT_PANEL_ACCESS_SET=0
+OPT_PANEL_ALLOW=""; OPT_PANEL_ALLOW_SET=0
 OPT_SUB_PORT=""; OPT_SUB_PORT_SET=0
 OPT_PROTOCOLS=""; OPT_PROTOCOLS_SET=0
 OPT_VLESS_PORT=""; OPT_VLESS_PORT_SET=0
@@ -122,7 +124,7 @@ OPT_ACME_CA=""; OPT_ACME_CA_SET=0
 
 while (($#)); do
   case "$1" in
-    --domain|--email|--ip|--panel-port|--panel-access|--subscription-port|--protocols|--vless-port|--ss-port|--hy2-port|--caddy-port|--panel-user|--panel-password|--sni|--dest|--node-prefix|--location|--brand|--nginx|--image|--acme-ca)
+    --domain|--email|--ip|--panel-port|--panel-access|--panel-allow|--subscription-port|--protocols|--vless-port|--ss-port|--hy2-port|--caddy-port|--panel-user|--panel-password|--sni|--dest|--node-prefix|--location|--brand|--nginx|--image|--acme-ca)
       [[ $# -ge 2 && "$2" != --* ]] || die "$1 requires a value" ;;
   esac
   case "$1" in
@@ -136,6 +138,8 @@ while (($#)); do
     --panel-port=*) OPT_PANEL_PORT="${1#*=}"; OPT_PANEL_PORT_SET=1; shift ;;
     --panel-access) OPT_PANEL_ACCESS="${2:-}"; OPT_PANEL_ACCESS_SET=1; shift 2 ;;
     --panel-access=*) OPT_PANEL_ACCESS="${1#*=}"; OPT_PANEL_ACCESS_SET=1; shift ;;
+    --panel-allow) OPT_PANEL_ALLOW="$2"; OPT_PANEL_ALLOW_SET=1; shift 2 ;;
+    --panel-allow=*) OPT_PANEL_ALLOW="${1#*=}"; OPT_PANEL_ALLOW_SET=1; shift ;;
     --subscription-port) OPT_SUB_PORT="${2:-}"; OPT_SUB_PORT_SET=1; shift 2 ;;
     --subscription-port=*) OPT_SUB_PORT="${1#*=}"; OPT_SUB_PORT_SET=1; shift ;;
     --protocols) OPT_PROTOCOLS="$2"; OPT_PROTOCOLS_SET=1; shift 2 ;;
@@ -231,7 +235,19 @@ else
   PANEL_ACCESS="$(EDGE_DATA_DIR="$DATA_DIR" python3 \
     "$ROOT/docker/rootfs/usr/local/lib/edge-stack/edge.py" panel-access)"
 fi
-[[ "$PANEL_ACCESS" == private || "$PANEL_ACCESS" == legacy ]] || die "--panel-access must be private or legacy"
+[[ "$PANEL_ACCESS" == private || "$PANEL_ACCESS" == direct || "$PANEL_ACCESS" == legacy ]] || die "--panel-access must be private, direct or legacy"
+PANEL_ALLOW="${EDGE_PANEL_ALLOW:-}"
+[[ $OPT_PANEL_ALLOW_SET -eq 0 ]] || PANEL_ALLOW="$OPT_PANEL_ALLOW"
+if [[ "$PANEL_ACCESS" == direct ]]; then
+  python3 - "$PANEL_ALLOW" <<'PY' || die "direct panel access requires trusted --panel-allow IPs or CIDRs"
+import ipaddress, sys
+values = [v.strip() for v in sys.argv[1].split(",") if v.strip()]
+try:
+    assert values and all(ipaddress.ip_network(v, strict=False).prefixlen for v in values)
+except (ValueError, AssertionError):
+    raise SystemExit(1)
+PY
+fi
 
 PANEL_PORT_EXPLICIT=0; [[ -n "${EDGE_PANEL_PORT:-}" ]] && PANEL_PORT_EXPLICIT=1
 VLESS_PORT_EXPLICIT=0; [[ -n "${EDGE_VLESS_PORT:-}" ]] && VLESS_PORT_EXPLICIT=1
@@ -286,7 +302,7 @@ if [[ $INTERACTIVE -eq 1 && $ASK_CONFIG -eq 1 ]]; then
     read -r answer
     SUB_PORT="${answer:-$SUB_PORT}"
   fi
-  if [[ -n "$DOMAIN" && ( "$PANEL_ACCESS" == legacy || "$SUB_PORT" != 0 ) && $OPT_EMAIL_SET -eq 0 ]]; then
+  if [[ -n "$DOMAIN" && ( "$PANEL_ACCESS" != private || "$SUB_PORT" != 0 ) && $OPT_EMAIL_SET -eq 0 ]]; then
     printf 'ACME email (optional) [%s]: ' "$ACME_EMAIL"
     read -r answer
     ACME_EMAIL="${answer:-$ACME_EMAIL}"
@@ -340,7 +356,7 @@ if [[ $INTERACTIVE -eq 1 && $ASK_CONFIG -eq 1 ]]; then
   if has_protocol vless && [[ $OPT_VLESS_PORT_SET -eq 0 ]]; then prompt_port VLESS_PORT VLESS_PORT_EXPLICIT 'VLESS REALITY TCP port'; fi
   if has_protocol ss2022 && [[ $OPT_SS_PORT_SET -eq 0 ]]; then prompt_port SS_PORT SS_PORT_EXPLICIT 'Shadowsocks TCP+UDP port'; fi
   if has_protocol hysteria2 && [[ $OPT_HY2_PORT_SET -eq 0 ]]; then prompt_port HY2_PORT HY2_PORT_EXPLICIT 'Hysteria2 UDP port'; fi
-  if [[ $OPT_PANEL_PASSWORD_SET -eq 0 && $OPT_DRY_RUN -eq 0 ]]; then
+  if [[ "$PANEL_ACCESS" == legacy && $OPT_PANEL_PASSWORD_SET -eq 0 && $OPT_DRY_RUN -eq 0 ]]; then
     printf 'Panel password (blank keeps the existing/generated password): '
     read -r -s answer; printf '\n'
     [[ -n "$answer" ]] && PANEL_PASSWORD="$answer"
@@ -503,7 +519,7 @@ PORT_LISTENERS="$(ss -H -lntup)" || die "could not inspect host TCP/UDP listener
 
 ACME_ENABLED=0
 NGINX_FORWARD=0
-if [[ -n "$DOMAIN" && ( "$PANEL_ACCESS" == legacy || $SUB_PORT != 0 ) ]]; then
+if [[ -n "$DOMAIN" && ( "$PANEL_ACCESS" != private || $SUB_PORT != 0 ) ]]; then
   ACME_ENABLED=1
   port_80_owners="$(port_rows 80 tcp)"
   case "$OPT_NGINX" in
@@ -698,11 +714,12 @@ EDGE_ACME_EMAIL=$(env_quote "$ACME_EMAIL")
 EDGE_PUBLIC_IP=$(env_quote "$PUBLIC_IP")
 
 EDGE_PANEL_ACCESS=$(env_quote "$PANEL_ACCESS")
+EDGE_PANEL_ALLOW=$(env_quote "$PANEL_ALLOW")
 EDGE_PANEL_PORT=$(env_quote "$PANEL_PORT")
 EDGE_SUBSCRIPTION_PORT=$(env_quote "$SUB_PORT")
 EDGE_PROTOCOLS=$(env_quote "$PROTOCOLS")
 EDGE_PANEL_USER=$(env_quote "$PANEL_USER")
-EDGE_PANEL_PASSWORD=$(env_quote "$PANEL_PASSWORD")
+EDGE_PANEL_PASSWORD=$([[ "$PANEL_ACCESS" != legacy ]] || env_quote "$PANEL_PASSWORD")
 
 EDGE_VLESS_PORT=$(env_quote "$VLESS_PORT")
 EDGE_SS_PORT=$(env_quote "$SS_PORT")
@@ -836,6 +853,10 @@ else
 fi
 
 EDGE_ENV_FILE="$ENV_FILE" "${COMPOSE[@]}" up -d --no-build --pull never --remove-orphans
+
+if [[ $OPT_FIREWALL -eq 1 ]]; then
+  bash "$ROOT/scripts/setup-firewall.sh" "$DATA_DIR" || warn 'host firewall helper could not be installed'
+fi
 
 ok "container started; waiting for health"
 health="unknown"
