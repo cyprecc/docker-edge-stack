@@ -36,15 +36,15 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@VPS_IP
 
 如果已经装好、不想重跑安装，可以把 GitHub Release 的 `edge-firewall-install.sh` 与 `edge-firewall.py` 下载到同一个目录，再以 root 运行 `bash edge-firewall-install.sh /实际的/data`。Docker 一键安装默认是 `/opt/edge-stack/data`，Compose 是项目的 `data/`，免 Docker 是 `/var/lib/edge-stack`。一台主机配置一个助手。后台会显示助手状态；规则同步有数秒延迟。
 
-## 升级到 2.1.0
+## 升级到 2.1.1
 
 先确认你原来用哪一种安装方式。这里是更新应用，不是重装节点。已登录 root 就去掉 `sudo`。
 
 ### Docker 一键安装的容器
 
 ```bash
-sudo docker run --rm --network none --entrypoint cat holliscc/edge-stack:2.1.0 /usr/local/bin/edge-install > edge-docker-install.sh \
-  && sudo bash ./edge-docker-install.sh --image holliscc/edge-stack:2.1.0 --upgrade
+sudo docker run --rm --network none --entrypoint cat holliscc/edge-stack:2.1.1 /usr/local/bin/edge-install > edge-docker-install.sh \
+  && sudo bash ./edge-docker-install.sh --image holliscc/edge-stack:2.1.1 --upgrade
 ```
 
 自定义容器名要加 `--name 原容器名`。更新保留环境参数、数据目录与端口；旧容器改名保留，停机数据备份在数据目录的上一级。想同时启用上述自动规则可在命令末尾加 `--firewall`。升级后若要回退，先停止并移除新容器，按安装输出恢复升级前的数据归档，再把旧容器改回原名并启动；不要让两个容器同时写同一个目录。
@@ -52,7 +52,7 @@ sudo docker run --rm --network none --entrypoint cat holliscc/edge-stack:2.1.0 /
 ### 免 Docker
 
 ```bash
-curl -fsSL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.1.0/edge-stack-install.sh -o edge-stack-install.sh \
+curl -fsSL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.1.1/edge-stack-install.sh -o edge-stack-install.sh \
   && sudo bash ./edge-stack-install.sh --upgrade
 ```
 
@@ -65,8 +65,8 @@ curl -fsSL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.1.0
 ```bash
 sudo ./scripts/backup.sh
 git fetch origin main --tags
-git merge --ff-only v2.1.0
-sudo ./deploy.sh --non-interactive --no-build --image holliscc/edge-stack:2.1.0
+git merge --ff-only v2.1.1
+sudo ./deploy.sh --non-interactive --no-build --image holliscc/edge-stack:2.1.1
 ```
 
 如果原来是 `legacy` 公共后台，可加 `--panel-access private --panel-port 2087` 切换到 2.1 管理页；需要保留旧域名 HTTPS 订阅地址时，另传 `--subscription-port 原订阅端口`。升级后自查 `/manage/` 和现有客户端能否连接，再清理备份。

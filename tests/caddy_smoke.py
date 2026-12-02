@@ -133,6 +133,8 @@ def check(data):
             assert "Max-Age=604800" in headers["Set-Cookie"] and "HttpOnly" in headers["Set-Cookie"]
             cookie = headers["Set-Cookie"].split(";", 1)[0]
             assert fetch(panel, "/manage/", cookie=cookie)[0] == 200
+            status, body = fetch(panel, "/manage/inbounds", cookie=cookie)
+            assert status == 200 and b"data-wizard" in body
             assert fetch(panel, "/", cookie=cookie) == (200, b"private-panel-smoke")
             assert fetch(panel, f"/sub/{token}.txt", cookie=cookie) == (200, b"subscription-smoke")
             trust = ssl.create_default_context(cafile=str(trust_file))

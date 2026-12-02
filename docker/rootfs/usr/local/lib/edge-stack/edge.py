@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 DATA = Path(os.environ.get("EDGE_DATA_DIR", "/data")).resolve()
 # Docker keeps its original locations; native installs use dedicated package, state
 # and socket directories rather than writing to the host's /data or /run.
