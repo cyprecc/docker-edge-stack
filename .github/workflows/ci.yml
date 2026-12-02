@@ -103,7 +103,7 @@ jobs:
       - name: Start the image with Compose in an isolated checkout copy
         run: |
           project_dir="$(mktemp -d)"
-          trap 'docker logs edge-stack 2>/dev/null || true; docker rm -f edge-stack 2>/dev/null || true; rm -rf "$project_dir"' EXIT
+          trap 'docker logs edge-stack 2>/dev/null || true; docker rm -f edge-stack 2>/dev/null || true; sudo rm -rf -- "$project_dir"' EXIT
           cp compose.yaml "$project_dir/"
           cd "$project_dir"
           cat > candidate.env <<'EOF'
