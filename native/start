@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run under the service account, after the init system has set up directories.
+set -eu
+export PATH="$EDGE_BIN_DIR:/usr/sbin:/usr/bin:/sbin:/bin"
+case "${1:-}" in
+  prepare) exec /usr/bin/python3 "$EDGE_LIB_DIR/edge.py" prepare ;;
+  *) exec "$EDGE_BIN_DIR/supervisord" -n -c "$EDGE_RUN_DIR/edge-supervisord.conf" ;;
+esac

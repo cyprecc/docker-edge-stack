@@ -17,7 +17,9 @@ services:
     env_file:
       - ${EDGE_ENV_FILE:-.env}
     volumes:
-      - ./data:/data
+      # This directory belongs to a single container. On SELinux hosts Docker
+      # labels it for that container; other hosts ignore the label option.
+      - ./data:/data:Z
     restart: unless-stopped
     stop_grace_period: 30s
     cap_drop:

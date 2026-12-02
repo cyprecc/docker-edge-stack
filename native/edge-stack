@@ -10,7 +10,11 @@ if [[ $EUID != 0 ]]; then
   exit 1
 fi
 case "${1:-info}" in
-  restart) exec systemctl restart edge-stack.service ;;
+  restart)
+    if grep -qx 'EDGE_INIT=openrc' /etc/edge-stack/edge.env; then
+      exec /sbin/rc-service edge-stack restart
+    fi
+    exec /usr/bin/systemctl restart edge-stack.service ;;
   # The helper reads service-writable data; do not run it as root.
   health) exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge-healthcheck" ;;
   *) exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge" "$@" ;;

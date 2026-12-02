@@ -6,10 +6,18 @@
 
 ## GitHub 一键新装
 
-面向带 systemd 的 Debian/Ubuntu（Linux `amd64` / `arm64`）。同一个脚本自动识别架构，不需要 Git、Docker、Node.js 或编译器。下面使用 [v2.0.2 的 GitHub Release](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.0.2) 的安装附件。精简系统若没有 `curl`，先运行 `sudo apt-get update && sudo apt-get install -y ca-certificates curl`。
+支持 Linux `amd64` / `arm64`：Debian / Ubuntu（systemd）、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）。同一份 [v2.0.3 安装附件](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.0.3) 自动选择包管理器和服务方式，不需要 Git、Docker、Node.js 或编译器。
+
+精简 VPS 若缺少 Bash 和 curl，可先以 root 按系统安装：
+
+| 系统 | 下载前的依赖 |
+| --- | --- |
+| Debian / Ubuntu | `apt-get update && apt-get install -y bash ca-certificates curl` |
+| Alpine | `apk add --no-cache bash ca-certificates curl` |
+| Oracle Linux | `dnf -y install bash ca-certificates curl`；已有可用的 curl / curl-minimal 则不用重装。 |
 
 ```bash
-curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.0.2/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
+curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.0.3/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
 ```
 
 建议在自己的目录下载，确认仓库和版本后执行；Release 同时提供 `edge-stack-install.sh.sha256`，将其下载到同一目录后可用 `sha256sum -c edge-stack-install.sh.sha256` 检查文件传输是否完整。已登录 root 的话去掉 `sudo`。安装器默认尝试识别公网 IPv4；云 NAT 下识别不了时，在执行命令末尾加 `--ip 203.0.113.10` 并换成实际公网地址。域名可传 `--domain edge.example.com`，其他参数见 `bash ./edge-stack-install.sh --help`。
@@ -18,12 +26,12 @@ curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.0.2/e
 
 可信源码目录中可直接运行 `sudo ./install-native.sh --ip 203.0.113.10`。如果 VPS 不方便 clone，也可在开发机用 `bash scripts/package-native.sh dist/native` 打包，再把生成的单文件传到 VPS 安装。
 
-两种入口调用同一套安装逻辑。安装器用 apt 补齐系统工具（含 Python 3.10+），从上游下载并校验固定 SHA-256 的预编译文件。默认只下载 Xray、Caddy 和独立的 Supervisor 管理包；不运行系统级 `supervisor.service`。脚本不会修改 SSH、sysctl、防火墙或 swap。
+两种入口调用同一套安装逻辑。安装器通过 `apt`、`apk` 或 `dnf` 补齐缺失工具（含 Python 3.9+），从上游下载并校验固定 SHA-256。默认只下载 Xray、Caddy，以及小型的 Supervisor 和二维码组件；不需要系统级 Supervisor 服务，也不依赖 EPEL。**不关闭 SELinux，也不会修改 SSH、sysctl、防火墙或 swap。**
 
 - 默认节点 **443/TCP**，在云防火墙只放行实际启用的节点端口，不要放行面板端口。
 - 指定 `--domain edge.example.com` 时，域名 A 记录应指向 VPS 公网 IP；它是节点地址，不会把面板发布到公网。默认不需要 TCP 80。
 - 新装时用 `--protocols vless,ss2022` 或 `--protocols all` 下载对应内核；未下载的内核不能只改 `EDGE_PROTOCOLS` 启用。1 GiB 小机不建议一开始全开，尤其是多个额外 Hysteria2 入站，它们各自运行一个进程。端口冲突可传 `--vless-port`、`--panel-port`、`--ss-port`、`--hy2-port`。
-- 与 Docker 版共用私有后台、设备凭据、导出、撤销和出站 ACL。安装器仅接管自己的 `/opt/edge-stack`、`/etc/edge-stack` 和 systemd 单元。它是**新装入口**，不会自动迁移 Docker 目录、覆盖已有安装或接管 Nginx。公网后台/独立 HTTPS 订阅仍优先使用已有 Compose 部署流程。
+- 与 Docker 版共用私有后台、设备凭据、导出、撤销和出站 ACL。安装器仅接管自己的 `/opt/edge-stack`、`/etc/edge-stack` 和对应的 systemd / OpenRC 服务。它是**新装入口**，不会自动迁移 Docker 目录、覆盖已有安装或接管 Nginx。公网后台/独立 HTTPS 订阅仍优先使用已有 Compose 部署流程。
 
 从你的电脑建立隧道，然后打开 `http://127.0.0.1:2087/manage/`：
 
@@ -38,11 +46,12 @@ sudo edge-stack credentials       # 含密码，勿分享
 sudo edge-stack status
 sudo edge-stack health
 sudo edge-stack restart           # 读取 /etc/edge-stack/edge.env 重新生成配置
-sudo journalctl -u edge-stack -n 60
 sudo edge-stack logs              # 各内核滚动日志
 ```
 
-状态和凭据保存在 `/var/lib/edge-stack`；安装失败时文件保留。排障后启动并通过 `sudo edge-stack health`，再用 `sudo systemctl enable edge-stack` 开机启动。备份前先 `sudo systemctl stop edge-stack`，备份 `/etc/edge-stack` 和 `/var/lib/edge-stack` 两个目录，再启动；归档含密钥、证书和数据库。移除服务前先备份，再用 `sudo systemctl disable --now edge-stack` 停用；不要为卸载而直接删数据目录。当前未提供原生版自动升级/跨部署迁移脚本。
+安装通过健康检查后会设置开机启动。安装失败时保留文件，请以 root 排查：systemd 用 `systemctl status edge-stack` 和 `journalctl -u edge-stack -n 60`，Alpine 用 `rc-service edge-stack status` 和 `edge-stack logs`。修复并通过健康检查后，分别用 `systemctl enable edge-stack` 或 `rc-update add edge-stack default` 设置开机启动。
+
+备份前先停止服务（`systemctl stop edge-stack` 或 `rc-service edge-stack stop`），备份 `/etc/edge-stack` 和 `/var/lib/edge-stack`，再启动。归档含密钥、证书和数据库；停用后也不要直接删除数据目录。当前不自动升级或迁移原生安装。
 
 ## 发布安装脚本（维护者）
 

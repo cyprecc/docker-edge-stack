@@ -11,11 +11,11 @@ The private console supports seven templates: VLESS REALITY, Shadowsocks 2022, H
 
 ## Deploy on a Linux VPS
 
-On a small Debian/Ubuntu VPS with systemd, use the [standalone GitHub Release installer](docs/native-deploy.zh-CN.md#github-一键新装); it needs no Git checkout, Node.js, or Docker. From source, run `sudo ./install-native.sh --ip 203.0.113.10` (replace the example address). It downloads verified prebuilt binaries and defaults to VLESS and a private panel. If Docker is already installed, use a prebuilt image instead of building on a 1 GiB VPS.
+For Debian/Ubuntu or Oracle Linux 9+ with systemd, or Alpine 3.22+ with OpenRC, use the [standalone GitHub Release installer](docs/native-deploy.zh-CN.md#github-一键新装); it needs no Git checkout, Node.js, or Docker. From source, run `sudo ./install-native.sh --ip 203.0.113.10` (replace the example address). It downloads verified prebuilt binaries and defaults to VLESS and a private panel. If Docker is already installed, use a prebuilt image instead of building on a 1 GiB VPS.
 
-[Install directly with Docker](docs/docker-deploy.zh-CN.md) using the fixed release tag. With the older 2.0.1 installer, explicitly pass `--panel-access private` on fresh installations; use 2.0.2 or newer for the updated egress defaults. Use the source-based setup below for existing installations, Nginx/ACME forwarding, or a separate HTTPS subscription listener.
+[Install directly with Docker](docs/docker-deploy.zh-CN.md) using the fixed release tag. With the older 2.0.1 installer, explicitly pass `--panel-access private` on fresh installations; use 2.0.3 or newer on Alpine and Oracle Linux. Use the source-based setup below for existing installations, Nginx/ACME forwarding, or a separate HTTPS subscription listener.
 
-Install Docker Engine 24+ with Compose, Python 3 and iproute2 (Debian/Ubuntu recommended). Use a trusted local checkout and the VPS’s local Docker daemon. A NAT or multi-IP VPS can use `--ip` to specify the address advertised in client links; this does not bind services to an address that may not exist on the VPS interface.
+Install Docker Engine 24+ with Compose, Python 3.9+ and iproute2 (including `iproute2-ss` on Alpine). Use a trusted local checkout and the VPS’s local Docker daemon. A NAT or multi-IP VPS can use `--ip` to specify the address advertised in client links; this does not bind services to an address that may not exist on the VPS interface.
 
 ```bash
 git clone https://github.com/cyprecc/docker-edge-stack.git

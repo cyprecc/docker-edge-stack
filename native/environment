@@ -1,7 +1,6 @@
-# Fixed paths for the native systemd service. Deployment settings are separate.
-PATH=/opt/edge-stack/bin:/usr/sbin:/usr/bin:/sbin:/bin
-HOME=/var/lib/edge-stack
+# Shared paths for the systemd/OpenRC service and native CLI.
 EDGE_BIN_DIR=/opt/edge-stack/bin
+HOME=/var/lib/edge-stack
 EDGE_LIB_DIR=/opt/edge-stack/lib
 EDGE_DATA_DIR=/var/lib/edge-stack
 EDGE_RUN_DIR=/run/edge-stack

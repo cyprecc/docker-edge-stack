@@ -11,13 +11,13 @@
 
 ## 一键部署
 
-**小机器且尚未装 Docker**：带 systemd 的 Debian/Ubuntu 可用 [GitHub 一键安装](docs/native-deploy.zh-CN.md#github-一键新装)，不需要 Git、Node.js 或 Docker；也可从源码运行 `sudo ./install-native.sh --ip 203.0.113.10`（换成你的公网 IP）。默认只开 VLESS 与私有后台。已有 Docker 则先用预构建镜像，不必为省内存迁移。
+**小机器且尚未装 Docker**：Debian / Ubuntu、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）可用 [GitHub 一键安装](docs/native-deploy.zh-CN.md#github-一键新装)，不需要 Git、Node.js 或 Docker；也可从源码运行 `sudo ./install-native.sh --ip 203.0.113.10`（换成你的公网 IP）。默认只开 VLESS 与私有后台。已有 Docker 则先用预构建镜像，不必为省内存迁移。
 
-**仅用 Docker**：用 [Docker 一键部署说明](docs/docker-deploy.zh-CN.md)。2.0.1 安装器可能默认公开后台；新装请显式传 `--panel-access private`。使用 2.0.2 或更新镜像获取完整改动。
+**仅用 Docker**：用 [Docker 一键部署说明](docs/docker-deploy.zh-CN.md)。2.0.1 安装器可能默认公开后台；新装请显式传 `--panel-access private`。Alpine 或 Oracle Linux 上的 Docker 部署建议使用 2.0.3 或更新镜像。
 
 **已有 Compose 或需要 Nginx / HTTPS 订阅**：仍用下面的源码部署方式。
 
-准备 Linux（建议 Debian/Ubuntu）、Docker Engine 24+ 与 Compose、Python 3 和 iproute2。命令在 VPS 的可信本地工作目录执行，Docker 也要连接该 VPS 的本地 daemon。云主机 NAT 无法自动识别公网 IPv4 时，显式提供 `--ip`；该地址用于节点导出，不是强制绑定到本机网卡。
+准备 Linux、Docker Engine 24+ 与 Compose、Python 3.9+ 和 iproute2（Alpine 须安装 `iproute2-ss`）。命令在 VPS 的可信本地工作目录执行，Docker 也要连接该 VPS 的本地 daemon。云主机 NAT 无法自动识别公网 IPv4 时，显式提供 `--ip`；该地址用于节点导出，不是强制绑定到本机网卡。
 
 ```bash
 git clone https://github.com/cyprecc/docker-edge-stack.git

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+export PATH="${EDGE_BIN_DIR:-/usr/local/bin}:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 runtime="${EDGE_DATA_DIR:-/data}/runtime.env"
 if [[ ! -r "$runtime" ]]; then

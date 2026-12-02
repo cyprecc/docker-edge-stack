@@ -11,7 +11,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 cd "$ROOT"
 COPYFILE_DISABLE=1 tar --format=ustar -cf "$stage/native.tar" \
-  install-native.sh LICENSE native/edge-stack native/edge-stack.service native/environment \
+  install-native.sh LICENSE native/edge-stack native/edge-stack.service native/edge-stack.openrc native/environment native/qrencode native/start \
   docker/fetch-tools.sh docker/rootfs/etc/supervisord.conf \
   docker/rootfs/usr/local/bin/edge docker/rootfs/usr/local/bin/edge-healthcheck \
   docker/rootfs/usr/local/lib/edge-stack/edge.py docker/rootfs/usr/local/lib/edge-stack/manager/*.py \

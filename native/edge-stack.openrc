@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+
+description="EdgeStack native proxy and private management panel"
+supervisor=supervise-daemon
+command=/opt/edge-stack/bin/start
+command_user=edgestack:edgestack
+directory=/var/lib/edge-stack
+pidfile=/run/edge-stack-openrc.pid
+capabilities='^cap_net_bind_service'
+no_new_privs=yes
+umask=0077
+retry=TERM/60/KILL/5
+respawn_delay=5
+respawn_max=5
+respawn_period=120
+
+# Only these root-owned settings files are sourced by OpenRC.
+set -a
+. /etc/edge-stack/edge.env
+. /opt/edge-stack/environment
+set +a
+
+depend() {
+    need net
+}
+
+start_pre() {
+    checkpath --directory --mode 0700 --owner edgestack:edgestack "$EDGE_DATA_DIR" "$EDGE_RUN_DIR" || return 1
+    /sbin/runuser -u edgestack --preserve-environment -- "$command" prepare
+}
