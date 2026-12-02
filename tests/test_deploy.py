@@ -76,11 +76,14 @@ case "$1 $2" in
   *) exit 99 ;;
 esac
 ''')
-        result = subprocess.run(["bash", str(ROOT / "docker/rootfs/usr/local/bin/edge-install")],
+        target = self.root / "docker data"
+        result = subprocess.run(["bash", str(ROOT / "docker/rootfs/usr/local/bin/edge-install"), "--dir", str(target)],
                                 capture_output=True, text=True, env={**self.env, "DOCKER_HOST": "unix:///test"}, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         for override in ("EDGE_PANEL_ACCESS=", "EDGE_PANEL_PORT=", "EDGE_PROTOCOLS="):
             self.assertIn(override, result.stdout.splitlines())
+        self.assertRegex(result.stdout, rf"(?m)^{target}/data:/data(:Z)?$")
+        self.assertEqual((target / "data").stat().st_mode & 0o777, 0o700)
 
     def test_invalid_password_override_fails_during_preflight(self):
         result = self.plan("--panel-password", "test'secret$only")

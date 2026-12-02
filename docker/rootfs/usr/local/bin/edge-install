@@ -6,8 +6,9 @@ usage() {
   cat <<'EOF'
 usage: edge-install [options]
 
-Detects the public IPv4 automatically. New installations keep the console on
-loopback; open http://127.0.0.1:2087/manage/ through an SSH tunnel.
+Requires a running local Docker Engine on Linux (Debian/Ubuntu, Alpine,
+Oracle Linux 9+, etc.). Detects the public IPv4 automatically. New installs
+keep the console on loopback; access it through an SSH tunnel.
 
   --ip PUBLIC_IPV4        pin this public IPv4 (normally auto-detected)
   --domain DNS_NAME       advertise this DNS name instead of the IP
@@ -22,7 +23,7 @@ loopback; open http://127.0.0.1:2087/manage/ through an SSH tunnel.
   --hy2-port PORT         initial Hysteria2 UDP port (default: 443)
   --dir ABSOLUTE_PATH      host data directory (default: /opt/edge-stack)
   --name NAME             container name (default: edge-stack)
-  --image IMAGE           deployment image (default: holliscc/edge-stack:2.0.2)
+  --image IMAGE           deployment image (default: holliscc/edge-stack:2.0.3)
 
 Creates one container and keeps its data on the host. Does not change DNS,
 Nginx, cloud security groups, or the firewall. Refuses to replace an existing
@@ -33,7 +34,7 @@ EOF
 die() { printf 'edge-install: %s\n' "$*" >&2; exit 1; }
 install_dir=/opt/edge-stack
 name=edge-stack
-image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.0.2}"
+image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.0.3}"
 # Empty overrides let the runtime select fresh defaults or reuse installed policy.
 protocols= panel= access=
 ip= domain= vless= ss= hy2=
@@ -56,7 +57,7 @@ for port in "$panel" "$vless" "$ss" "$hy2"; do
   [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || die "ports must be numbers from 1 to 65535"
 done
 [[ -z "$access" || "$access" =~ ^(private|public|legacy)$ ]] || die "--panel-access must be private, public or legacy"
-[[ "$install_dir" == /* && "$install_dir" != / ]] || die "--dir must be an absolute host directory"
+[[ "$install_dir" == /* && "$install_dir" != / && "$install_dir" != *:* ]] || die '--dir must be an absolute host directory without a colon'
 [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid container name"
 [[ "$image" != -* && "$image" != *[[:space:]]* ]] || die "invalid image reference"
 [[ "$(uname -s)" == Linux ]] || die "run on the Linux VPS itself"
@@ -66,7 +67,8 @@ if [[ -n "${DOCKER_CONTEXT:-}" || -z "$endpoint" ]]; then
   endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
 fi
 [[ "$endpoint" == unix://* ]] || die "use the VPS's local Unix-socket Docker daemon"
-[[ "$(docker info --format '{{.OSType}}')" == linux ]] || die "use Docker Engine on the Linux VPS"
+engine_os="$(docker info --format '{{.OSType}}')" || die 'start the local Docker daemon and use root or an authorized user'
+[[ "$engine_os" == linux ]] || die 'use Docker Engine on the Linux VPS'
 if docker container inspect "$name" >/dev/null 2>&1; then die "container $name already exists; use the upgrade procedure"; fi
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
@@ -77,7 +79,14 @@ args=(--network host --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no
       -e EDGE_PANEL_ACCESS="$access" -e EDGE_DOMAIN="$domain" -e EDGE_PUBLIC_IP="$ip"
       -e EDGE_PROTOCOLS="$protocols" -e EDGE_PANEL_PORT="$panel" -e EDGE_SUBSCRIPTION_PORT=0
       -e EDGE_VLESS_PORT="$vless" -e EDGE_SS_PORT="$ss" -e EDGE_HY2_PORT="$hy2")
-data=(--mount "type=bind,src=$install_dir/data,dst=/data,bind-create-src")
+# --mount does not offer SELinux relabeling on all Engine versions. The named
+# host directory is private to EdgeStack, so use :Z only on SELinux hosts.
+[[ ! -L "$install_dir/data" ]] || die 'the data directory must not be a symlink'
+(umask 077; mkdir -p -- "$install_dir/data")
+data=(-v "$install_dir/data:/data")
+if [[ -e /sys/fs/selinux/enforce ]]; then
+  data=(-v "$install_dir/data:/data:Z")
+fi
 docker run --rm "${data[@]}" "${args[@]}" --entrypoint python3 "$image" /usr/local/lib/edge-stack/edge.py install-preflight
 
 docker run -d --name "$name" --restart unless-stopped --stop-timeout 30 \

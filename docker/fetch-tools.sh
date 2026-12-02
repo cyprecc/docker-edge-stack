@@ -54,15 +54,19 @@ fetch "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/
 tar -xzf "$tmp/archive" -C "$tmp" caddy
 install -m 0755 "$tmp/caddy" "$out/bin/caddy"
 
-# The native service reuses the small pure-Python supervisor without installing
-# or enabling Debian's separate system-wide supervisor.service.
+# The native service ships pinned, pure-Python helpers. No pip/virtualenv,
+# distro Supervisor service, or extra repository for the QR encoder.
 if [ "${4:-}" = native ]; then
   fetch "https://files.pythonhosted.org/packages/0e/65/5e726c372da8a5e35022a94388b12252710aad0c2351699c3d76ae8dba78/supervisor-4.3.0-py2.py3-none-any.whl" \
     0bcb763fddafba410f35cbde226aa7f8514b9fb82eb05a0c85f6588d1c13f8db
   mkdir -p "$out/lib"
   unzip -q "$tmp/archive" 'supervisor/*' 'supervisor-*.dist-info/*' -d "$out/lib"
+  fetch "https://files.pythonhosted.org/packages/d6/02/12c73fd423eb9577b97fc1924966b929eff7074ae6b2e15dd3d30cb9e4ae/segno-1.6.6-py3-none-any.whl" \
+    28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7
+  unzip -q "$tmp/archive" 'segno/*' 'segno-*.dist-info/*' -d "$out/lib"
   for program in supervisord supervisorctl; do
     printf '#!/usr/bin/python3\nimport sys\nsys.path.insert(0, "/opt/edge-stack/lib")\nfrom supervisor.%s import main\nmain()\n' "$program" > "$out/bin/$program"
     chmod 0755 "$out/bin/$program"
   done
+  install -m 0755 "$(dirname "$0")/../native/qrencode" "$out/bin/qrencode"
 fi

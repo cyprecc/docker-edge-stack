@@ -50,9 +50,10 @@ operator, not as a multi-tenant control plane.
   compatibility. Re-export managed profiles if the certificate is replaced.
 - **Container** runs as root inside the container because it binds privileged
   ports and manages `/data`. Compose drops all capabilities except
-  `NET_BIND_SERVICE` and sets `no-new-privileges`.
+  `NET_BIND_SERVICE` and sets `no-new-privileges`. A dedicated bind mount is relabeled
+  with `:Z` on SELinux systems; do not reuse a shared application or system directory.
 - **Native deployment** runs under the dedicated `edgestack` account with only
-  `CAP_NET_BIND_SERVICE`. Its settings and credentials stay in `/etc/edge-stack`
+  `CAP_NET_BIND_SERVICE` effective, on systemd or Alpine OpenRC. Its settings and credentials stay in `/etc/edge-stack`
   and `/var/lib/edge-stack`; it defaults to the same loopback panel and ACLs.
 - **Host changes** are opt-in: `--hardening` for host tuning and `--firewall`
   to add rules to an already-active host firewall. Review the settings first.

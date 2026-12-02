@@ -26,9 +26,9 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 DATA = Path(os.environ.get("EDGE_DATA_DIR", "/data")).resolve()
-# Docker keeps its original locations; systemd uses dedicated package, state
+# Docker keeps its original locations; native installs use dedicated package, state
 # and socket directories rather than writing to the host's /data or /run.
 RUN_DIR = Path(os.environ.get("EDGE_RUN_DIR", "/run"))
 BIN_DIR = Path(os.environ.get("EDGE_BIN_DIR", "/usr/local/bin"))
@@ -230,26 +230,21 @@ def detect_public_ip(domain: str) -> str:
             check=False,
         )
         match = re.search(r"\bsrc\s+(\S+)", proc.stdout or "")
-        if match and valid_ip(match.group(1)):
-            candidate = match.group(1)
-            ip = ipaddress.ip_address(candidate)
-            if not (ip.is_loopback or ip.is_link_local or ip.is_private):
-                return candidate
-    except (OSError, ValueError):
+        if match and public_ipv4(match.group(1)):
+            return match.group(1)
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
+    # Alpine's BusyBox hostname does not have the GNU -I option.
     try:
         proc = subprocess.run(
-            ["hostname", "-I"], text=True, capture_output=True, timeout=5, check=False
+            ["ip", "-o", "-4", "addr", "show", "scope", "global"],
+            text=True, capture_output=True, timeout=5, check=False,
         )
-        for candidate in (proc.stdout or "").split():
-            if not valid_ip(candidate):
-                continue
-            ip = ipaddress.ip_address(candidate)
-            if ip.is_loopback or ip.is_link_local or ip.is_private:
-                continue
-            return candidate
-    except OSError:
+        for candidate in re.findall(r"\binet\s+([0-9.]+)/", proc.stdout):
+            if public_ipv4(candidate):
+                return candidate
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
     raise ConfigError(
@@ -1473,6 +1468,8 @@ def main(argv: list[str]) -> int:
             bootstrap()
         elif command == "install-preflight":
             install_preflight()
+        elif command == "detect-ip":
+            print(detect_public_ip(""))
         elif command == "bind-domain":
             bind_domain(argv[2] if len(argv) > 2 else "")
         elif command == "panel":
@@ -1507,7 +1504,7 @@ def main(argv: list[str]) -> int:
         elif command in {"links", "sub"}:
             print((DATA / "links" / ("all.txt" if command == "links" else "sub.txt")).read_text(), end="")
         else:
-            print("usage: edge.py {bootstrap|prepare|install-preflight|bind-domain|panel|panel-access|protocols|managed-ports|supervisor-config|credentials|info|links|sub}", file=sys.stderr)
+            print("usage: edge.py {bootstrap|prepare|install-preflight|detect-ip|bind-domain|panel|panel-access|protocols|managed-ports|supervisor-config|credentials|info|links|sub}", file=sys.stderr)
             return 2
     except ConfigError as exc:
         print(f"[edge-stack] ERROR: {exc}", file=sys.stderr, flush=True)

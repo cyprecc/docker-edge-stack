@@ -32,7 +32,7 @@
 | **域名 + HTTPS 订阅** | 需要自动更新订阅时显式启用。独立 HTTPS 站点只响应有效订阅，不提供管理页、指标或 `/healthz`；私有面板仍通过 SSH/私网访问。先支持 Caddy HTTP-01。若宿主机 Nginx 占用 80，预览后使用可审查的 ACME 路径转发，Caddy 的后端 HTTP 只监听回环；不覆盖已有虚拟主机。若已有反代统一托管证书，后续提供手动接入方式。 |
 | **已有部署迁移** | 读取 `.env` 和 `data/`，先列出当前端口、启用协议、面板/订阅行为和迁移差异。保留原有凭据、证书和订阅，除非管理员明确选择改动。切换到私有模式时，可保留原 HTTPS 订阅地址而移除公网后台；旧明文 IP 订阅应迁移为本地导出或 HTTPS。 |
 
-Compose 部署要求 Linux、Docker Engine + Compose、Python 3 和 `iproute2`；小机器可在 Debian/Ubuntu 使用[原生安装器](native-deploy.zh-CN.md)，不需要 Docker。两条路线面向 Linux amd64/arm64。端口表以实际的 TCP、UDP、绑定地址和端口为准，TCP/UDP 同号可共用；使用 HTTP/3 的入口必须与已有 UDP 监听协调。防火墙/云安全组的修改分别确认；默认不写 SSH、sysctl、swap、防火墙，不给未用服务加放行规则。修改已有部署时尽可能完成预检与构建后再替换容器。
+Compose 部署要求 Linux、Docker Engine + Compose、Python 3 和 `iproute2`；小机器可在 Debian / Ubuntu、Alpine 3.22+（OpenRC）和 Oracle Linux 9+（systemd）使用[原生安装器](native-deploy.zh-CN.md)，不需要 Docker。两条路线面向 Linux amd64/arm64。端口表以实际的 TCP、UDP、绑定地址和端口为准，TCP/UDP 同号可共用；使用 HTTP/3 的入口必须与已有 UDP 监听协调。防火墙/云安全组的修改分别确认；默认不写 SSH、sysctl、swap、防火墙，不给未用服务加放行规则。修改已有部署时尽可能完成预检与构建后再替换容器。
 
 ## 3. 协议与导入
 

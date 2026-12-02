@@ -69,7 +69,8 @@ Behaviour:
   --no-hardening           Skip host tuning (default)
   --firewall               Opt in to adding ports to an active host firewall
   --no-firewall            Leave the firewall untouched (default)
-  --install-docker         Opt in to Docker installation via distro packages
+  --install-docker         Opt in to Docker installation via apt/apk; on Oracle
+                           Linux enable Docker's RHEL repository first
   --image IMAGE            Image to use with --no-build (or tag for local build)
   --no-build               Do not build; pull/use a compatible EDGE_IMAGE
   --staging                Use Let's Encrypt staging ACME directory
@@ -370,34 +371,9 @@ raise SystemExit(0 if ip.is_global and not ip.is_multicast else 1)
 PY
 }
 
-detect_ip() {
-  local candidate=""
-  candidate="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
-  if [[ -n "$candidate" ]] && ! public_ipv4 "$candidate"; then
-    candidate=""
-  fi
-  if [[ -z "$candidate" ]]; then
-    candidate="$(hostname -I 2>/dev/null | tr ' ' '\n' | python3 -c '
-import ipaddress
-import sys
-for line in sys.stdin:
-    value = line.strip()
-    if not value:
-        continue
-    try:
-        ip = ipaddress.ip_address(value)
-    except ValueError:
-        continue
-    if ip.version != 4 or ip.is_loopback or ip.is_link_local or ip.is_private:
-        continue
-    print(value)
-    break
-' || true)"
-  fi
-  printf '%s' "$candidate"
-}
-
-if [[ -z "$PUBLIC_IP" ]]; then PUBLIC_IP="$(detect_ip)"; fi
+if [[ -z "$PUBLIC_IP" ]]; then
+  PUBLIC_IP="$(EDGE_PUBLIC_IP= python3 "$ROOT/docker/rootfs/usr/local/lib/edge-stack/edge.py" detect-ip 2>/dev/null || true)"
+fi
 if [[ $INTERACTIVE -eq 1 && $ASK_CONFIG -eq 1 && $OPT_IP_SET -eq 0 ]]; then
   printf 'Public IPv4 address [%s]: ' "$PUBLIC_IP"
   read -r answer
@@ -453,16 +429,23 @@ fi
 # ------------------------------------------------------------ docker detection
 install_docker() {
   log "Docker is missing; attempting installation"
-  if command -v apt-get >/dev/null 2>&1; then
+  if command -v apk >/dev/null 2>&1; then
+    apk add --no-cache docker docker-cli-compose || die 'enable the Alpine community repository for Docker and Compose'
+    rc-update add docker default
+    rc-service docker start
+  elif command -v apt-get >/dev/null 2>&1; then
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2 \
-      || DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-plugin \
-      || true
+      || DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-plugin
+    systemctl enable --now docker || service docker start
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+      || die "configure Docker's official RHEL repository first (see docs/docker-deploy.zh-CN.md)"
+    systemctl enable --now docker
   fi
   if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
     die "install Docker Engine and Compose v2 from your distribution or Docker's package repository"
   fi
-  systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
   docker info >/dev/null 2>&1 || die "Docker daemon is not running"
 }
 

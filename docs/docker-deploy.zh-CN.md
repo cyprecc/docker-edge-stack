@@ -1,21 +1,47 @@
 # Docker 一键部署 EdgeStack
 
-本页使用固定版本 `holliscc/edge-stack:2.0.2`（Linux amd64/arm64），同版镜像也通过 `ghcr.io/cyprecc/edge-stack:2.0.2` 分发。不要把本地 `dist/` 中的旧镜像当作新版。若只有 2.0.1 镜像，新装时请显式传 `--panel-access private`；该旧镜像不包含新版的出站限制。
+本页使用固定版本 `holliscc/edge-stack:2.0.3`（Linux amd64/arm64），同版镜像也通过 `ghcr.io/cyprecc/edge-stack:2.0.3` 分发。不要把本地 `dist/` 中的旧镜像当作新版。若只有 2.0.1 镜像，新装时请显式传 `--panel-access private`；该旧镜像不包含新版的出站限制。
 
 ## 新装
+
+### 先备好 Docker Engine 和 Bash
+
+- **Debian / Ubuntu**：用已有的本地 Docker Engine，未安装可按 [Docker 官方文档](https://docs.docker.com/engine/install/)安装。单文件安装不依赖 Compose。
+- **Alpine 3.22+（OpenRC）**：先确认同版本的 `community` 仓库已启用。作为 root 运行：
+
+```sh
+apk add --no-cache bash docker
+rc-update add docker default
+rc-service docker start
+```
+
+- **Oracle Linux 9+（systemd）**：已有 Docker Engine 可直接跳过下面这段。否则在干净的 Oracle Linux 上，可使用 Docker 的 [RHEL RPM 源](https://docs.docker.com/engine/install/rhel/)和 Oracle 的 BaseOS/AppStream，作为 root 运行：
+
+```bash
+. /etc/os-release
+major="${VERSION_ID%%.*}"
+dnf -y --releasever="$major" install ca-certificates bash dnf-plugins-core container-selinux
+dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+dnf -y --releasever="$major" install docker-ce docker-ce-cli containerd.io
+systemctl enable --now docker
+```
+
+这里需要的是本机运行的 **Docker Engine**，不是 podman 的 `docker` 兼容命令。若已有 Podman 或其他业务依赖的运行时，先确认 DNF 的变更，不要为安装 EdgeStack 移除现有运行时；可改用免 Docker 版。
+
+### 安装 EdgeStack
 
 没装 Docker 的 1 核 1 GiB VPS 可选[免 Docker 部署](native-deploy.zh-CN.md)；已有 Docker 则优先用发布镜像，避免本机镜像构建。
 
 在安装了 Docker Engine 的 Linux VPS 上执行（无需 Git、Python 或 Compose；建议使用当前 Docker Engine/CLI）。安装器通过本机 Docker daemon 启动服务，不自动改 SSH、防火墙、Nginx 或 DNS。
 
 ```bash
-sudo docker run --rm --network none --entrypoint cat holliscc/edge-stack:2.0.2 /usr/local/bin/edge-install > edge-docker-install.sh \
-  && sudo bash ./edge-docker-install.sh --image holliscc/edge-stack:2.0.2
+sudo docker run --rm --network none --entrypoint cat holliscc/edge-stack:2.0.3 /usr/local/bin/edge-install > edge-docker-install.sh \
+  && sudo bash ./edge-docker-install.sh --image holliscc/edge-stack:2.0.3
 ```
 
-访问 Docker Hub 不便时，可把命令中的**两处**镜像地址都换成 `ghcr.io/cyprecc/edge-stack:2.0.2`。
+访问 Docker Hub 不便时，可把命令中的**两处**镜像地址都换成 `ghcr.io/cyprecc/edge-stack:2.0.3`。
 
-新装自动探测公网 IPv4，默认只开 VLESS，后台为 **回环 HTTP 2087**，不开放公网订阅。自动识别失败时在最后加 `--ip 公网IPv4`；需要三个核心再加 `--protocols all`。容器使用 host 网络，不需要 `-p`，常驻容器不挂载 Docker socket。安装器不会覆盖同名容器。
+新装自动探测公网 IPv4，默认只开 VLESS，后台为 **回环 HTTP 2087**，不开放公网订阅。命令里的 `sudo` 在已登录 root 的机器上可省略（Alpine 精简版通常没有 `sudo`）。Oracle 云 NAT 上若无法识别公网 IPv4，请直接传 `--ip`。SELinux 主机使用 `:Z` 标记专用数据目录，无需关闭 SELinux；不要把其他业务目录共享为本容器数据。自动识别失败时在最后加 `--ip 公网IPv4`；需要三个核心再加 `--protocols all`。容器使用 host 网络，不需要 `-p`，常驻容器不挂载 Docker socket。安装器不会覆盖同名容器。
 
 1. 在 VPS 上用 `sudo docker exec edge-stack edge credentials` 领取账号和密码。用 `sudo docker exec edge-stack edge info` 查看实际地址和端口（不含密码）。
 2. 在**自己的电脑**运行下面的 SSH 命令，保持连接，然后打开 `http://127.0.0.1:2087/manage/`。
@@ -56,8 +82,8 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@服务器IP
 
 ```bash
 docker login -u holliscc
-docker buildx build --platform linux/amd64,linux/arm64 --tag holliscc/edge-stack:2.0.2 --push .
-docker buildx imagetools inspect holliscc/edge-stack:2.0.2
+docker buildx build --platform linux/amd64,linux/arm64 --tag holliscc/edge-stack:2.0.3 --push .
+docker buildx imagetools inspect holliscc/edge-stack:2.0.3
 ```
 
-或使用现有 GitHub Actions 工作流发布 `v2.0.2` 标签。不要把登录令牌、`.env`、`data/` 或部署私钥加入镜像或提交 Git。
+或使用现有 GitHub Actions 工作流发布 `v2.0.3` 标签。不要把登录令牌、`.env`、`data/` 或部署私钥加入镜像或提交 Git。

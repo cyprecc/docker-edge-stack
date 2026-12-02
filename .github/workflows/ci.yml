@@ -38,6 +38,8 @@ jobs:
           bash -n install-native.sh
           bash -n native/edge-stack
           sh -n docker/fetch-tools.sh
+          sh -n native/start
+          sh -n native/edge-stack.openrc
           for script in scripts/*.sh; do bash -n "$script"; done
           for script in docker/rootfs/usr/local/bin/edge-install \
                         docker/rootfs/usr/local/bin/edge-entrypoint \
@@ -50,7 +52,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y shellcheck
-          shellcheck -S error deploy.sh install-native.sh native/edge-stack docker/fetch-tools.sh scripts/*.sh \
+          shellcheck -S error -s sh native/edge-stack.openrc
+          shellcheck -S error deploy.sh install-native.sh native/edge-stack native/start docker/fetch-tools.sh scripts/*.sh \
             docker/rootfs/usr/local/bin/edge-install \
             docker/rootfs/usr/local/bin/edge-entrypoint \
             docker/rootfs/usr/local/bin/edge-healthcheck \

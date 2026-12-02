@@ -1,0 +1,21 @@
+#!/usr/bin/python3
+"""Native adapter for the PNG options used by EdgeStack's QR generator."""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import segno
+
+parser = argparse.ArgumentParser()
+parser.add_argument("-o", required=True)
+parser.add_argument("-s", type=int, default=3)
+parser.add_argument("-m", type=int, default=4)
+parser.add_argument("-l", choices=("L", "M", "Q", "H"), default="L")
+parser.add_argument("-t", choices=("PNG",), default="PNG")
+parser.add_argument("text", nargs="?")
+args = parser.parse_args()
+text = args.text if args.text is not None else sys.stdin.buffer.read().decode("utf-8")
+qr = segno.make_qr(text, error=args.l, encoding="utf-8", boost_error=False)
+output = sys.stdout.buffer if args.o == "-" else args.o
+qr.save(output, kind="png", scale=args.s, border=args.m)
