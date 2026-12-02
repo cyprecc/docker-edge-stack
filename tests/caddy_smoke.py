@@ -124,17 +124,17 @@ def check(data):
             assert fetch(panel, "/")[0] == 303
             assert fetch(panel, f"/sub/{token}.txt")[0] == 303
             _, page = fetch(panel, "/manage/setup")
+            assert b"minlength" not in page
             csrf = re.search(rb'name="token" value="([0-9a-f]{64})"', page)[1].decode()
             headers = {}
             assert fetch(panel, "/manage/setup", capture=headers, form={
-                "token": csrf, "code": auth.identity()[1], "username": "owner", "password": "test-password-1234",
-                "confirm": "test-password-1234",
+                "token": csrf, "code": auth.identity()[1], "username": "owner", "password": "x", "confirm": "x",
             })[0] == 303
             assert "Max-Age=604800" in headers["Set-Cookie"] and "HttpOnly" in headers["Set-Cookie"]
             cookie = headers["Set-Cookie"].split(";", 1)[0]
             assert fetch(panel, "/manage/", cookie=cookie)[0] == 200
             status, body = fetch(panel, "/manage/inbounds", cookie=cookie)
-            assert status == 200 and b"data-wizard" in body
+            assert status == 200 and b"data-wizard" in body and b"AnyTLS" in body
             assert fetch(panel, "/", cookie=cookie) == (200, b"private-panel-smoke")
             assert fetch(panel, f"/sub/{token}.txt", cookie=cookie) == (200, b"subscription-smoke")
             trust = ssl.create_default_context(cafile=str(trust_file))

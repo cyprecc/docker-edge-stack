@@ -8,23 +8,27 @@ config=/etc/edge-stack
 unit=edge-stack.service
 usage() {
   printf '%s\n' "Usage: sudo bash ${EDGE_INSTALLER_NAME:-${0##*/}} [--ip PUBLIC_IPV4] [--domain DNS_NAME]" \
-    '          [--protocols vless,ss2022,hysteria2|all] [--vless-port PORT]' \
+    '          [--protocols vless,ss2022,hysteria2,singbox|all] [--vless-port PORT]' \
     '          [--panel-port PORT] [--ss-port PORT] [--hy2-port PORT]' \
-    '          [--panel-allow IP_OR_CIDR] [--firewall] [--upgrade]' \
+    '          [--panel-allow IP_OR_CIDR] [--firewall] [--upgrade [--enable-protocols LIST]]' \
     'Debian/Ubuntu and Oracle Linux 9+ (systemd), Alpine 3.22+ (OpenRC).' \
     '--upgrade preserves settings and makes a private backup before replacing the program.' \
+    '--enable-protocols adds to the running selection during an upgrade; use all for every core.' \
     'Defaults: VLESS TCP 443 and private panel TCP 2087.' \
     'Installs distro dependencies and verified Linux binaries; no Docker or compilers.' \
     'Does not change swap, SSH or sysctl; --firewall opts into managed node rules.'
 }
 die() { printf 'install-native: %s\n' "$*" >&2; exit 1; }
-ip= domain= protocols=vless vless_port= panel_port= ss_port= hy2_port= panel_allow=
+ip= domain= protocols=vless vless_port= panel_port= ss_port= hy2_port= panel_allow= enable_protocols=
 access=private firewall=0 upgrade=0 option_count=0
 while (($#)); do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --firewall) firewall=1; shift ;;
     --upgrade) upgrade=1; shift ;;
+    --enable-protocols)
+      [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value"
+      enable_protocols="$2"; shift 2 ;;
     --ip|--domain|--protocols|--vless-port|--panel-port|--ss-port|--hy2-port|--panel-allow)
       [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value"
       option_count=$((option_count + 1))
@@ -44,7 +48,12 @@ for port in "$vless_port" "$panel_port" "$ss_port" "$hy2_port"; do
   [[ -z "$port" ]] && continue
   [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || die 'ports must be 1–65535'
 done
-[[ "$protocols" =~ ^(all|(vless|ss2022|hysteria2)(,(vless|ss2022|hysteria2))*)$ ]] || die 'invalid protocol selection'
+protocol_pattern='^(all|(vless|ss2022|hysteria2|singbox)(,(vless|ss2022|hysteria2|singbox))*)$'
+[[ "$protocols" =~ $protocol_pattern ]] || die 'invalid protocol selection'
+if [[ -n "$enable_protocols" ]]; then
+  (( upgrade )) || die '--enable-protocols requires --upgrade; use --protocols for a new install'
+  [[ "$enable_protocols" =~ $protocol_pattern ]] || die 'invalid protocol selection'
+fi
 [[ "$(uname -s)" == Linux ]] || die 'run on the Linux VPS itself'
 [[ $EUID == 0 ]] || die 'run as root (or with sudo)'
 case "$(uname -m)" in
@@ -76,12 +85,15 @@ else
   [[ -d /run/openrc && -x /sbin/openrc-run ]] || die 'OpenRC must be running on the VPS'
   service_file=/etc/init.d/edge-stack
 fi
+rootfs="$ROOT/docker/rootfs"
+app="$rootfs/usr/local/lib/edge-stack"
 if (( upgrade )); then
-  (( option_count == 0 )) || die 'use --upgrade without address, port, or protocol options; settings are kept'
+  (( option_count == 0 )) || die 'use --upgrade without address or port overrides; use --enable-protocols to add cores'
   [[ -f "$config/edge.env" && -f "$prefix/environment" && -f "$service_file" && -d /var/lib/edge-stack ]] || die 'no installed native EdgeStack found'
-  # Read only the installed protocol selection; shell settings are not evaluated by the installer.
-  protocols="$(awk -F= '$1=="EDGE_PROTOCOLS" {print $2; exit}' "$config/edge.env")"
-  [[ "$protocols" =~ ^(all|(vless|ss2022|hysteria2)(,(vless|ss2022|hysteria2))*)$ ]] || die 'invalid existing EDGE_PROTOCOLS'
+  # Consult the saved deployment (old 'all' must not silently add cores).
+  saved_settings="$(EDGE_DATA_DIR=/var/lib/edge-stack PYTHONDONTWRITEBYTECODE=1 \
+    /usr/bin/python3 "$app/edge.py" upgrade-settings "$enable_protocols")" || die 'could not preserve/extend the protocol selection'
+  protocols="$(awk -F= '$1=="EDGE_PROTOCOLS" {print $2; exit}' <<<"$saved_settings")"
 else
   if [[ -e "$prefix" || -L "$prefix" || -e "$config" || -e /var/lib/edge-stack ||
         -e /usr/local/bin/edge-stack || -e "$service_file" ]] || id edgestack >/dev/null 2>&1; then
@@ -126,8 +138,6 @@ fi
 /usr/bin/python3 -c 'import sqlite3, sys; sys.exit(sys.version_info < (3, 9))' || die 'Python 3.9+ with SQLite is required'
 
 # Check listeners and settings before downloading binaries or changing a unit.
-rootfs="$ROOT/docker/rootfs"
-app="$rootfs/usr/local/lib/edge-stack"
 settings=("EDGE_PUBLIC_IP=$ip" "EDGE_DOMAIN=$domain" "EDGE_PANEL_ACCESS=$access" "EDGE_PANEL_ALLOW=$panel_allow"
           "EDGE_PROTOCOLS=$protocols" "EDGE_VLESS_PORT=$vless_port" "EDGE_PANEL_PORT=$panel_port"
           "EDGE_SS_PORT=$ss_port" "EDGE_HY2_PORT=$hy2_port" "EDGE_INIT=$init")
@@ -164,6 +174,9 @@ if (( upgrade )); then
   fi
   mv -T -- "$prefix" "$backup/program"
   printf 'Previous program, service, CLI and private state backup: %s\n' "$backup"
+  (umask 077; awk '$0 !~ /^EDGE_(PROTOCOLS|VLESS_PORT|SS_PORT|HY2_PORT)=/' "$config/edge.env" > "$config/edge.env.new"
+   printf '%s\n' "$saved_settings" >> "$config/edge.env.new"
+   mv -f "$config/edge.env.new" "$config/edge.env")
 else
   if [[ $init == openrc ]]; then
     addgroup -S edgestack

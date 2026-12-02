@@ -46,13 +46,42 @@ def badge(text: str, kind: str) -> str:
     return f'<span class="badge badge-{kind}">{escape(text)}</span>'
 
 
-def empty_row(columns: int, message: str) -> str:
-    return f'<tr><td colspan="{columns}" class="muted">{message}</td></tr>'
+def table(headings: tuple[str, ...], rows: list[tuple], empty: str = "") -> str:
+    if not rows:
+        return f'<p class="muted">{empty}</p>'
+    # Explicit roles preserve table semantics when narrow screens reflow the cells.
+    head = "".join(f'<th scope="col" role="columnheader">{heading}</th>' for heading in headings)
+    body = []
+    for row in rows:
+        cells = []
+        for index, (heading, value) in enumerate(zip(headings, row)):
+            if index in (0, len(headings) - 1):
+                cls = "cell-title" if index == 0 else "cell-actions"
+                cells.append(f'<td role="cell" class="{cls}">{value}</td>')
+            else:
+                cls = ' class="cell-status"' if heading == "状态" else ""
+                cells.append(f'<td role="cell"{cls}><span class="cell-label" aria-hidden="true">{heading}</span>'
+                             f'<span class="cell-value">{value}</span></td>')
+        body.append('<tr role="row">' + "".join(cells) + "</tr>")
+    return (f'<div class="table-scroll"><table role="table"><thead role="rowgroup"><tr role="row">{head}</tr></thead>'
+            f'<tbody role="rowgroup">{"".join(body)}</tbody></table></div>')
 
 
-def table(headings: tuple[str, ...], rows: str) -> str:
-    head = "".join(f"<th scope=\"col\">{heading}</th>" for heading in headings)
-    return f'<div class="table-scroll"><table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>'
+def catalog(templates: tuple[str, ...]) -> str:
+    groups = []
+    for core, label in (("vless", "Xray"), ("ss2022", "shadowsocks-rust"), ("hysteria2", "Hysteria"), ("singbox", "sing-box")):
+        kinds = [kind for kind in store.PROTOCOLS if store.requires(kind) == core]
+        enabled = any(kind in templates for kind in kinds)
+        status = badge("可创建", "ok") if enabled else badge("未启用", "off")
+        items = "".join(f'<li class="chip{"" if enabled else " chip-off"}">{store.PROTOCOLS[kind][0]}</li>' for kind in kinds)
+        groups.append(f'<div><h3>{label} {status}</h3><ul class="protocol-chips">{items}</ul></div>')
+    return f'''<section class="box" id="protocols"><h2>完整协议目录 <span class="muted">{len(templates)} / {len(store.PROTOCOLS)} 可创建</span></h2>
+        <div class="protocol-grid">{"".join(groups)}</div>
+        <details class="tune"><summary>怎么启用更多协议？</summary>
+        <p>在 VPS 上用新版 Docker 或原生安装器执行 <code>--upgrade --enable-protocols all</code>，
+        也可只加 <code>ss2022</code>、<code>hysteria2</code> 或 <code>singbox</code>。
+        Compose 部署请更新 <code>EDGE_PROTOCOLS</code> 并重建容器。</p>
+        <p>AnyTLS 和 TUIC 共用 sing-box，添加有效设备后才监听。启用新入站后还需检查 VPS 和云防火墙。</p></details></section>'''
 
 
 def short_date(timestamp: int) -> str:
@@ -200,7 +229,7 @@ class Handler(Access, BaseHTTPRequestHandler):
                 <section class="box"><h2>当前部署</h2><dl><dt>节点地址</dt><dd class="mono">{host}</dd>
                 <dt>域名</dt><dd class="mono">{domain_cell}</dd>
                 <dt>后台访问</dt><dd>{access_label} · <span class="mono">{manage_url}</span></dd>
-                <dt>已启用协议</dt><dd>{protocols}</dd></dl>
+                <dt>可创建协议</dt><dd>{protocols}<br><a href="{PREFIX}inbounds#protocols">查看完整目录</a></dd></dl>
                 <p class="muted">这里展示本机配置，不代表客户端线路实测结果。</p>
                 <div class="actions"><a class="button" href="{PREFIX}inbounds#new">新建入站</a>
                 <a class="button secondary" href="{PREFIX}devices">添加设备</a>
@@ -213,48 +242,51 @@ class Handler(Access, BaseHTTPRequestHandler):
                 if kind not in templates:
                     status, action = badge("未在部署中启用", "off"), "—"
                 elif ident == store.DEFAULT_INBOUND:
-                    status, action = badge("启用", "ok"), f'<a href="{PREFIX}devices?inbound={ident}">添加设备</a>'
+                    status, action = badge("启用", "ok"), f'<a class="button secondary" href="{PREFIX}devices?inbound={ident}#add-device">添加设备</a>'
                 else:
                     permitted = store.permitted_devices(state, ident, revoked)
                     status = badge("暂停", "paused") if not item["enabled"] else badge("监听", "listen") if permitted else badge("等待添加设备", "wait")
                     action = self.form("toggle", number, hidden("inbound", ident),
                                        "暂停" if item["enabled"] else "启用", secondary=True)
                     if item["enabled"]:
-                        action += f'<a href="{PREFIX}devices?inbound={ident}">添加设备</a>'
-                rows.append(f'<tr><td>{escape(item["name"])}</td><td>{store.PROTOCOLS[kind][0]}</td>'
-                            f'<td class="mono">{item["port"]}/{store.socket_label(kind)}</td><td>{status}</td>'
-                            f'<td><div class="actions">{action}</div></td></tr>')
-            saved = table(("名称", "协议", "端口", "状态", "操作"), "".join(rows))
+                        action += f'<a class="button secondary" href="{PREFIX}devices?inbound={ident}#add-device">添加设备</a>'
+                rows.append((escape(item["name"]), store.PROTOCOLS[kind][0],
+                             f'<span class="mono">{item["port"]}/{store.socket_label(kind)}</span>', status,
+                             f'<div class="actions">{action}</div>'))
+            saved = table(("名称", "协议", "端口", "状态", "操作"), rows)
             try:
                 suggested = presets.recommendations(runtime, state, listeners())
             except Error:
                 suggested = {}
             options = "".join(f'<option value="{kind}" data-port="{suggested.get(kind, ("",))[0] or ""}" '
-                              f'data-details="{escape(presets.details(kind, runtime))}">{store.PROTOCOLS[kind][0]}</option>'
+                              f'data-details="{escape(presets.details(kind, runtime))}"'
+                              f'{" data-path" if kind in store.PATH_PROTOCOLS else ""}>{store.PROTOCOLS[kind][0]}</option>'
                               for kind in templates)
             first = templates[0]
             port = suggested.get(first, ("",))[0] or ""
             form = self.form("inbound", number, f'''
                 <div class="wizard" data-wizard>
-                  <div class="template-banner"><span class="eyebrow">本机推荐 · {presets.REVISION}</span>
-                    <p data-details aria-live="polite">{escape(presets.details(first, runtime))}</p></div>
-                  <div class="fields"><label>节点名称<input name="name" required maxlength="48" value="{store.PROTOCOLS[first][0]}"></label>
-                    <label>协议<select name="protocol">{options}</select></label>
-                    <label>端口<input name="port" type="number" min="1" max="65535" value="{port}" required></label>
+                  <div class="fields"><label>协议<select name="protocol">{options}</select></label>
+                    <label>节点名称<input name="name" required maxlength="48" value="{store.PROTOCOLS[first][0]}"></label>
+                    <label>端口<input name="port" type="number" inputmode="numeric" min="1" max="65535" value="{port}" required></label>
                     <label>首台设备<input name="first_device" maxlength="48" value="我的设备" placeholder="留空仅创建入站"></label>
                   </div>
+                  <div class="template-banner"><span class="eyebrow">本机推荐 · {presets.REVISION}</span>
+                    <p data-template-details aria-live="polite">{escape(presets.details(first, runtime))}</p></div>
                   <details class="tune"><summary>高级参数</summary>
-                    <label>WebSocket 路径（仅 WS，留空自动生成）<input name="path" maxlength="96" placeholder="/ws/…"></label>
+                    <label>WS / XHTTP 路径（留空自动生成）<input name="path" maxlength="96" placeholder="/path" autocapitalize="none" spellcheck="false"></label>
                     <p class="muted">证书、REALITY 目标等继承部署设置；每台设备的凭据自动生成。</p>
                   </details>
                   <p class="muted">推荐根据已启用内核、本机端口和已保存配置得出；不会自动获取第三方目标，也不承诺线路不被封。</p>
                 </div>''', "预览并创建节点")
             firewall = self.manager.firewall_status()
             self.page("入站", "inbounds", f'''
+                <div class="jump-links"><a href="#saved-inbounds">已保存的入站</a><a href="#protocols">全部 {len(store.PROTOCOLS)} 种协议</a></div>
                 <section class="box wizard-panel" id="new"><span class="eyebrow">节点向导</span><h2>新建节点</h2>
                 <p class="subtitle">推荐参数已填好。保留首台设备，即可在确认后直接导入。</p>
-                <p class="muted">{escape(firewall)}</p>{form}</section>
-                <section class="box"><h2>已保存的入站</h2>{saved}</section>''')
+                {form}<p class="muted">{escape(firewall)}</p></section>
+                <section class="box list-section" id="saved-inbounds"><h2>已保存的入站</h2>{saved}</section>
+                {catalog(templates)}''')
         elif path == "/devices":
             inbound_map = {item["id"]: item for item in inbounds}
             rows = []
@@ -263,11 +295,11 @@ class Handler(Access, BaseHTTPRequestHandler):
                 available = store.inbound_active(runtime, inbound)
                 can_export = item["active"] and available
                 status = badge("已撤销", "revoked") if not item["active"] else badge("入站未启用", "off") if not available else badge("可用", "ok")
-                export = f'<a href="{PREFIX}devices/{item["id"]}">导入</a>' if can_export else ""
+                export = f'<a class="button secondary" href="{PREFIX}devices/{item["id"]}">导入</a>' if can_export else ""
                 revoke = self.form("revoke", number, hidden("device", item["id"]), "撤销", danger=True) if item["active"] else ""
-                rows.append(f'<tr><td>{escape(item["name"])}</td><td>{escape(inbound["name"])}</td>'
-                            f'<td>{status}</td><td><div class="actions">{export}{revoke}</div></td></tr>')
-            saved = table(("设备", "入站", "状态", "操作"), "".join(rows) or empty_row(4, "还没有托管设备。"))
+                rows.append((escape(item["name"]), escape(inbound["name"]), status,
+                             f'<div class="actions">{export}{revoke}</div>' if export or revoke else "—"))
+            saved = table(("设备", "入站", "状态", "操作"), rows, "还没有托管设备。")
             selected = parse_qs(urlsplit(self.path).query).get("inbound", [""])[0]
             choices = "".join(f'<option value="{i["id"]}"{" selected" if i["id"] == selected else ""}>'
                               f'{escape(i["name"])} · {store.PROTOCOLS[store.protocol(i)][0]} · {i["port"]}</option>'
@@ -278,7 +310,9 @@ class Handler(Access, BaseHTTPRequestHandler):
                              "预览新设备") if choices else f'<a href="{PREFIX}inbounds#new">先新建一个入站</a>'
             self.page("设备", "devices", f'''
                 <p class="subtitle">为每台设备生成独立凭据，随时撤销。旧节点不会列在这里。</p>
-                <section class="box">{saved}</section><section class="box"><h2>添加设备</h2>{form}</section>''')
+                <div class="jump-links"><a href="#add-device">添加设备</a></div>
+                <section class="box list-section"><h2>已添加的设备</h2>{saved}</section>
+                <section class="box" id="add-device"><h2>添加设备</h2>{form}</section>''')
         elif path == "/domain":
             bound = runtime.get("domain", "")
             manage_url = f'{escape(runtime["panel_url"])}manage/'
@@ -296,22 +330,23 @@ class Handler(Access, BaseHTTPRequestHandler):
             form = f'''<section class="box"><h2>{verb}</h2>
                 <p class="muted">先把域名的 A 记录指向本机 IP <span class="mono">{escape(runtime["public_ip"])}</span>。绑定后请重新导入使用新地址的节点配置。</p>
                 <form action="{PREFIX}domain" method="post">{hidden("token", self.csrf("domain"))}<div class="fields">
-                <label>域名<input name="domain" required maxlength="253" placeholder="proxy.example.com"></label></div>
+                <label>域名<input name="domain" required maxlength="253" placeholder="proxy.example.com"
+                inputmode="url" autocapitalize="none" spellcheck="false"></label></div>
                 <button type="submit">预览绑定</button></form></section>'''
             self.page("域名", "domain", status + form)
         else:
             rows = []
             for item in history:
                 rollback = self.form("rollback", number, hidden("target", item["id"]), "预览回滚", secondary=True) if item["id"] != number else "当前"
-                rows.append(f'<tr><td class="mono">#{item["id"]}</td><td>{short_date(item["created"])}</td>'
-                            f'<td>{escape(item["action"])}</td><td>{rollback}</td></tr>')
+                rows.append((f'<span class="mono">#{item["id"]}</span>', short_date(item["created"]),
+                             escape(item["action"]), rollback))
             if number:
                 rollback = self.form("rollback", number, hidden("target", 0), "预览回滚", secondary=True)
-                rows.append(f'<tr><td class="mono">#0</td><td>—</td><td>未添加托管配置</td><td>{rollback}</td></tr>')
-            saved = table(("版本", "时间", "变更", "操作"), "".join(rows) or empty_row(4, "还没有托管变更。"))
+                rows.append(('<span class="mono">#0</span>', "—", "未添加托管配置", rollback))
+            saved = table(("版本", "时间", "变更", "操作"), rows, "还没有托管变更。")
             self.page("版本历史", "history", f'''
                 <p class="subtitle">最近的成功应用。回滚不会恢复已撤销的凭据，也不修改已有订阅。</p>
-                <section class="box">{saved}</section>''')
+                <section class="box list-section">{saved}</section>''')
 
     def device_export(self, ident: str, kind: str | None):
         inbound, device = self.manager.export(ident)
@@ -333,6 +368,9 @@ class Handler(Access, BaseHTTPRequestHandler):
             "ss2022": "客户端须支持 SS2022 多用户密钥。",
             "ss-aead": "这是传统 Shadowsocks AEAD，一个监听端口对应一个设备。",
             "hysteria2": "扫码客户端须校验证书固定值。Hysteria 官方配置与证书需下载到同一目录；Mihomo 可直接用 Provider。",
+            "vless-xhttp": "需要支持 XHTTP stream-up 的 Xray 或 Mihomo。自签证书请下载带固定值的配置。",
+            "anytls": "自签证书请用带固定值的 sing-box 1.13+ 或 Mihomo 配置。",
+            "tuic": "需要支持 TUIC v5 的客户端。自签证书请用带固定值的 sing-box 1.13+ 或 Mihomo 配置。",
         }.get(protocol, "自签证书只提供带固定值的配置。使用匹配节点地址的公开受信证书后，可导出链接和二维码。")
         choices = exports.available(runtime, inbound)
         sharing = ""
@@ -342,8 +380,8 @@ class Handler(Access, BaseHTTPRequestHandler):
                 <section class="box export"><div><h2>链接或二维码</h2>
                 <label>节点链接<textarea id="node-link" readonly rows="4">{escape(uri)}</textarea></label>
                 <div class="actions"><button type="button" data-copy="node-link">复制节点链接</button>
-                <a href="{url}/link">下载链接</a></div><p id="copy-result" aria-live="polite" class="muted"></p></div>
-                <figure class="qr"><img src="{url}/qr" width="216" height="216" alt="此设备的私有节点二维码"></figure></section>'''
+                <a class="button secondary" href="{url}/link">下载链接</a></div></div>
+                <figure class="qr"><img src="{url}/qr" width="216" height="216" loading="lazy" alt="此设备的私有节点二维码"></figure></section>'''
         downloads = "".join(f'<li><a class="download" href="{url}/{fmt}">{DOWNLOAD_ICON}'
                             f'<span>{exports.FORMATS[fmt][1]}</span></a></li>'
                             for fmt in choices if fmt != "link")
@@ -404,7 +442,7 @@ class Handler(Access, BaseHTTPRequestHandler):
                 inputs += hidden("token", self.csrf(operation, revision, values))
                 inputs += "".join(hidden(key, value) for key, value in values.items())
                 destination = self.destination(operation)
-                return self.page("应用前确认", "", f'''
+                return self.page("应用前确认", destination.removeprefix(PREFIX), f'''
                     <section class="box confirm"><h2>{escape(summary)}</h2>
                     <p>{escape(impact)}</p>
                     <div class="actions"><form action="{PREFIX}apply" method="post">{inputs}
@@ -437,7 +475,7 @@ class Handler(Access, BaseHTTPRequestHandler):
         token = self.csrf("bind-domain", fields={"domain": domain})
         runtime = self.manager.runtime
         panel = runtime["panel_url"] if runtime["panel_access"] == "private" else edge.make_url("https", domain, runtime["panel_port"])
-        return self.page("绑定前确认", "", f'''
+        return self.page("绑定前确认", "domain", f'''
             <section class="box confirm"><h2>把节点地址切换到 {escape(domain)}</h2>
             <p>已确认域名解析到本机 IP <span class="mono">{escape(ip)}</span>。后台访问模式不变，绑定后的管理入口：
             <span class="mono">{escape(panel)}manage/</span>。</p>

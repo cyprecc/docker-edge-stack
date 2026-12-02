@@ -18,7 +18,7 @@ os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
 REQUEST = "firewall-request.json"
 STATUS = "firewall-status.json"
 DATA = None
-DAEMONS = {"xray", "ssserver", "hysteria"}
+DAEMONS = {"xray", "ssserver", "hysteria", "sing-box"}
 
 
 def execute(*args, required=True):
