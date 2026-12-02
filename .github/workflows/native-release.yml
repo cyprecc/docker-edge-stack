@@ -24,7 +24,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          assets=(dist/native/edge-stack-install.sh dist/native/edge-stack-install.sh.sha256)
+          assets=(dist/native/edge-stack-install.sh dist/native/edge-stack-install.sh.sha256
+                  dist/native/edge-firewall-install.sh dist/native/edge-firewall.py)
           if gh release view --repo "$GITHUB_REPOSITORY" -- "$TAG" >/dev/null 2>&1; then
             gh release upload --repo "$GITHUB_REPOSITORY" -- "$TAG" "${assets[@]}"
           else

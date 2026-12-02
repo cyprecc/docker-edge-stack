@@ -36,6 +36,30 @@
     if (event.target instanceof HTMLTextAreaElement && event.target.readOnly) event.target.select();
   });
 
+  for (const root of document.querySelectorAll("[data-wizard]")) {
+    const select = root.querySelector("select[name=protocol]");
+    const port = root.querySelector("input[name=port]");
+    const name = root.querySelector("input[name=name]");
+    const details = root.querySelector("[data-details]");
+    const path = root.querySelector("input[name=path]");
+    const update = (fill) => {
+      const choice = select.selectedOptions[0];
+      details.textContent = choice.dataset.details;
+      path.disabled = !choice.value.endsWith("-ws");
+      if (!fill) return;
+      if (!port.dataset.manual) port.value = choice.dataset.port;
+      if (!name.dataset.manual) name.value = choice.textContent;
+      if (!reduced.matches && details.animate) details.animate(
+        [{ opacity: .35, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+        { duration: 220, easing: "ease-out" });
+    };
+    for (const field of [port, name]) field.addEventListener("input", () => {
+      if (field.value) field.dataset.manual = "1"; else delete field.dataset.manual;
+    });
+    select.addEventListener("change", () => update(true));
+    update(false);
+  }
+
   document.addEventListener("submit", (event) => {
     if (event.defaultPrevented) return;
     const button = event.submitter || event.target.querySelector("button[type=submit], button:not([type])");

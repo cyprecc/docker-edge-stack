@@ -8,11 +8,11 @@ from copy import deepcopy
 from pathlib import Path
 
 import edge
-from manager import configs, store
+from manager import configs, firewall, store
 from manager.store import Error
 
 FIELDS = {
-    "inbound": ("name", "protocol", "port"),
+    "inbound": ("name", "protocol", "port", "path", "first_device"),
     "toggle": ("inbound",),
     "device": ("name", "inbound"),
     "revoke": ("device",),
@@ -69,11 +69,17 @@ class Manager:
         state = deepcopy(current)
         newly_revoked = set()
         extra = set()
+        created = None
         if operation == "inbound":
             item = store.add_inbound(state, fields, self.runtime)
             kind = store.protocol(item)
             extra = store.sockets(kind, item["port"])
-            summary = f"新建入站：{item['name']}，{store.PROTOCOLS[kind][0]}，{store.socket_label(kind)} {item['port']}。添加设备后才监听。"
+            summary = f"新建 {item['name']} · {store.PROTOCOLS[kind][0]} · {store.socket_label(kind)} {item['port']}"
+            if fields.get("first_device", "").strip():
+                created = store.add_device(state, {"name": fields["first_device"], "inbound": item["id"]}, self.runtime, revoked)
+                summary += f"，同时为 {created['name']} 创建可导入凭据。"
+            else:
+                summary += "。添加首台设备后才监听。"
         elif operation == "toggle":
             item = store.find(state["inbounds"], fields["inbound"], "入站")
             if store.protocol(item) not in store.available_protocols(self.runtime):
@@ -82,8 +88,8 @@ class Manager:
             verb = "启用" if item["enabled"] else "暂停"
             summary = f"{verb}入站：{item['name']}。此操作不轮换凭据。"
         elif operation == "device":
-            item = store.add_device(state, fields, self.runtime, revoked)
-            summary = f"添加设备：{item['name']}。为此设备生成独立凭据。"
+            created = store.add_device(state, fields, self.runtime, revoked)
+            summary = f"添加设备：{created['name']}。为此设备生成独立凭据。"
         elif operation == "revoke":
             item = store.find(state["devices"], fields["device"], "设备")
             if item["credential"] in revoked:
@@ -104,7 +110,10 @@ class Manager:
         before_sockets = configs.program_sockets(self.runtime, current, revoked)
         after_sockets = configs.program_sockets(self.runtime, state, revoked | newly_revoked)
         check_available(before_sockets, after_sockets, extra)
-        return state, newly_revoked, summary
+        return state, newly_revoked, summary, created and created["id"]
+
+    def firewall_status(self) -> str:
+        return firewall.hint(self.data)
 
     def preview(self, number: int, operation: str, fields: dict) -> tuple[str, str]:
         with self.store.connect(readonly=True) as db:
@@ -112,7 +121,7 @@ class Manager:
             current, before = self.store.active(db)
             self.require_revision(number, current)
             revoked = self.store.revoked(db)
-            state, newly_revoked, summary = self.prepare(db, operation, fields, before, revoked)
+            state, newly_revoked, summary, _ = self.prepare(db, operation, fields, before, revoked)
             previous = configs.render(self.runtime, before, revoked, self.data)
             candidate = configs.render(self.runtime, state, revoked | newly_revoked, self.data)
             return summary, impact(diff(previous, candidate))
@@ -122,13 +131,13 @@ class Manager:
         if expected != current:
             raise Error("配置已被更新，请返回页面后重新预览。", 409)
 
-    def apply(self, number: int, operation: str, fields: dict) -> int:
+    def apply(self, number: int, operation: str, fields: dict) -> str | None:
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             current, before = self.store.active(db)
             self.require_revision(number, current)
             revoked = self.store.revoked(db)
-            state, newly_revoked, summary = self.prepare(db, operation, fields, before, revoked)
+            state, newly_revoked, summary, device = self.prepare(db, operation, fields, before, revoked)
             after = revoked | newly_revoked
             previous = configs.render(self.runtime, before, revoked, self.data)
             candidate = configs.render(self.runtime, state, after, self.data)
@@ -136,15 +145,17 @@ class Manager:
             validate(candidate, changed)
             try:
                 self.activate(previous, candidate, changed, configs.program_sockets(self.runtime, state, after))
-                revision = self.store.commit(db, summary, state, newly_revoked)
+                firewall.publish(self.data, self.runtime, state, after)
+                self.store.commit(db, summary, state, newly_revoked)
                 db.commit()
             except (Error, OSError, sqlite3.Error) as exc:
                 try:
                     self.activate(candidate, previous, changed, configs.program_sockets(self.runtime, before, revoked))
+                    firewall.publish(self.data, self.runtime, before, revoked)
                 except (Error, OSError) as rollback_error:
                     raise Error("应用失败，未能恢复服务。请检查运行日志并重启容器。", 503) from rollback_error
                 raise Error("应用失败，已恢复之前的代理配置。", 503) from exc
-        return revision
+        return device
 
     def activate(self, previous: dict, candidate: dict, changed: list[str], expected: dict) -> None:
         for name in changed:

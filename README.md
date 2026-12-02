@@ -5,6 +5,7 @@ A single-host proxy stack for a Linux VPS. One Compose deployment runs **VLESS R
 - [中文说明](README.zh-CN.md)
 - [Docker Hub one-command deployment and publishing (Chinese)](docs/docker-deploy.zh-CN.md)
 - [Native installation for small VPSs (Chinese)](docs/native-deploy.zh-CN.md)
+- [2.1 onboarding, node wizard and upgrade commands (Chinese)](docs/upgrade-2.1.zh-CN.md)
 - [EdgeStack 2.0 product and engineering plan (Chinese)](docs/edgestack-2.0.zh-CN.md)
 
 The private console supports seven templates: VLESS REALITY, Shadowsocks 2022, Hysteria2, Trojan TLS, VLESS TLS/WebSocket, VMess TLS/WebSocket, and traditional Shadowsocks AEAD. It manages inbounds, device credentials, client exports, revocation, and revision rollback. The original node links and subscriptions keep their existing workflow. Per-device HTTPS subscriptions, quotas, and multi-server management are not implemented.
@@ -48,11 +49,11 @@ The second example additionally needs public TCP 8443 and TCP 80 (ACME HTTP-01).
 
 ### Access and import
 
-With a private panel, connect from your computer and open `http://127.0.0.1:2087/manage/`. The original links and subscriptions are still at `/`. Both use the existing Basic Auth credentials. Keep the panel inside the SSH tunnel.
+With a private panel, connect from your computer and open `http://127.0.0.1:2087/manage/`. The original links and subscriptions are still at `/`. Both use the same seven-day browser session. Claim a fresh install with the one-time code from `edge credentials`, then choose a username and password. Existing accounts are retained. Keep plain HTTP inside a tunnel or a trusted, source-restricted network.
 
 ```bash
 ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
-# Run on the VPS to retrieve credentials:
+# Run on the VPS to retrieve the first setup code:
 sudo docker compose exec edge-stack edge credentials
 ```
 
@@ -90,7 +91,7 @@ Dry-run resolves the plan without installing, stopping services, writing files o
 
 If a host Nginx owns port 80, `--nginx auto` can forward only the ACME challenge path to Caddy on loopback (default 8080). If an active virtual host already uses the domain, add `include /etc/nginx/snippets/edge-stack-acme.conf;` inside its HTTP server block as instructed, then rerun. Existing server blocks aren't rewritten. Nginx test/reload failure restores files written by that attempt. Do not expose the loopback backend port.
 
-`--firewall` adds the required rules to existing, active UFW or firewalld. It does not enable a firewall, reset defaults or allow the private panel port. `--hardening` independently opts into the previous BBR/sysctl, swap, SSH/fail2ban and journald settings. Use `EDGE_SWAP_SIZE=0` to disable swap creation. See `./deploy.sh --help` for all flags.
+`--firewall` adds the required rules to existing, active UFW or firewalld and enables the host-side managed-port helper. It does not enable a firewall, reset defaults or allow the private panel port. `--hardening` independently opts into the previous BBR/sysctl, swap, SSH/fail2ban and journald settings. Use `EDGE_SWAP_SIZE=0` to disable swap creation. See `./deploy.sh --help` for all flags.
 
 ## Existing installations
 
@@ -111,7 +112,7 @@ For an old IP-only deployment, omit `--subscription-port` and redistribute downl
 sudo docker compose ps
 sudo docker compose logs -f --tail=100 edge-stack
 sudo docker compose exec edge-stack edge status
-sudo docker compose exec edge-stack edge credentials  # includes credentials
+sudo docker compose exec edge-stack edge credentials  # includes the one-time setup code when unclaimed
 sudo docker compose exec edge-stack edge links        # includes credentials
 sudo ./scripts/backup.sh
 sudo ./scripts/upgrade.sh

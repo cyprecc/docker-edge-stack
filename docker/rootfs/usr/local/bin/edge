@@ -10,7 +10,8 @@ usage() {
 usage: edge <command>
 
   info         show panel and node endpoints
-  credentials  show the panel URL, username and password
+  credentials  show the one-time setup code or current username
+  reset-login  revoke sessions and issue a new one-time setup code
   status       show supervisor status and listening ports
   links        print share links for enabled nodes
   sub          print the Base64 subscription
@@ -25,8 +26,8 @@ case "${1:-info}" in
   info)
     python3 "$lib/edge.py" info
     ;;
-  credentials)
-    python3 "$lib/edge.py" credentials
+  credentials|reset-login)
+    python3 "$lib/edge.py" "$1"
     ;;
   status)
     supervisorctl -c "$supervisor_config" status || true

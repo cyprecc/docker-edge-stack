@@ -5,6 +5,7 @@
 - [English documentation](README.md)
 - [Docker Hub 发布和 VPS 一键安装](docs/docker-deploy.zh-CN.md)
 - [1 核 1 GiB：免 Docker 安装](docs/native-deploy.zh-CN.md)
+- [2.1 首次登录、节点向导与升级](docs/upgrade-2.1.zh-CN.md)
 - [EdgeStack 2.0 完整方案：后台页面、部署、协议、导入与验收](docs/edgestack-2.0.zh-CN.md)
 
 **同一个私有后台支持 7 个入站模板**：VLESS REALITY、Shadowsocks 2022、Hysteria2，以及 Trojan TLS、VLESS TLS/WS、VMess TLS/WS、传统 Shadowsocks AEAD。已具备入站启停、端口预检、独立设备凭据、按协议导入、撤销和回滚。旧节点和订阅保留。分设备 HTTPS 订阅、流量/配额和多服务器管理尚未接入。
@@ -25,7 +26,7 @@ cd docker-edge-stack
 sudo ./deploy.sh
 ```
 
-向导可选择 IP/域名、启用协议、监听端口和面板密码。**新装默认只启用 VLESS，后台只监听 `127.0.0.1:2087`，不开放公网订阅。** 不自动改防火墙、SSH、sysctl 或 swap。Docker 安装需显式指定 `--install-docker`（支持的发行版包）。
+部署向导可选 IP/域名、启用协议和监听端口；新管理员在网页设置账号密码。**新装默认只启用 VLESS，后台只监听 `127.0.0.1:2087`，不开放公网订阅。** 不自动改防火墙、SSH、sysctl 或 swap。Docker 安装需显式指定 `--install-docker`（支持的发行版包）。
 
 ### IP 直连
 
@@ -54,11 +55,11 @@ sudo ./deploy.sh --non-interactive --domain edge.example.com \
 
 ### 管理面板与导入
 
-在自己的电脑建立 SSH 隧道（替换 SSH 用户和地址）。使用私有面板时，访问 `http://127.0.0.1:2087/manage/`；根路径仍展示原有节点和订阅。两处共用现有 Basic Auth 凭据。HTTP 在 SSH 隧道内，不要将后台转发到公网。
+在自己的电脑建立 SSH 隧道（替换 SSH 用户和地址）。使用私有面板时，访问 `http://127.0.0.1:2087/manage/`；根路径仍展示原有节点和订阅。两处共用七天浏览器会话；新装需领取一次性认领码，已有部署保留原账号。HTTP 默认仅在 SSH 隧道内；可信网络 IP 直连请看 [2.1 说明](docs/upgrade-2.1.zh-CN.md)。
 
 ```bash
 ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
-# 在 VPS 上单独领取密码：
+# 在 VPS 上单独领取认领码：
 sudo docker compose exec edge-stack edge credentials
 ```
 
@@ -68,7 +69,7 @@ sudo docker compose exec edge-stack edge credentials
 sudo ./deploy.sh --non-interactive --panel-access private --protocols all
 ```
 
-在「入站」选协议和端口 →「添加设备」→「导入」→ 需要时单独撤销。新入站添加首个设备后才监听，最后一个有效设备撤销后停止监听。后台不修改防火墙或云安全组；新增节点需要自行放行该端口。VLESS 也可以用默认入站，不用多开端口。
+在「入站 → 新建节点」可以接受推荐或手改，保留首台设备便可直接导入。新入站添加首个设备后才监听，最后一个有效设备撤销后停止监听。显式启用 `--firewall` 时独立宿主助手同步符合条件的托管端口；云安全组仍需手动放行。VLESS 也可以用默认入站，不用多开端口。
 
 | 托管协议 | 导入方式与要求 |
 | --- | --- |
@@ -110,7 +111,7 @@ sudo ./deploy.sh --dry-run --non-interactive --domain edge.example.com \
 
 公网 TCP 80 已由宿主机 Nginx 占用时，`--nginx auto` 只配置 ACME 路径转发到 Caddy 回环端口（默认 8080）。没有同名站点时可生成独立的 :80 块；如果已有站点，按提示将 `include /etc/nginx/snippets/edge-stack-acme.conf;` 加进对应的 HTTP server 块后重跑。不改写现有 server 块，Nginx 校验/重载失败时恢复本次写入的文件。云安全组不用开放回环后端端口。
 
-`--firewall` 只给**已运行**的 UFW 或 firewalld 添加当前所需端口，不启用防火墙、不重置策略、不开放私有面板。`--hardening` 独立启用原有 BBR/sysctl、swap（`EDGE_SWAP_SIZE=0` 禁用）、fail2ban、SSH 和 journald 调整；有业务的 VPS 先检查这些改动。完整参数见 `./deploy.sh --help`。
+`--firewall` 只作用于**已运行**的 UFW 或 firewalld，可安装托管节点端口助手，不启用防火墙、不重置策略、不开放私有面板。`--hardening` 独立启用原有 BBR/sysctl、swap（`EDGE_SWAP_SIZE=0` 禁用）、fail2ban、SSH 和 journald 调整；有业务的 VPS 先检查这些改动。完整参数见 `./deploy.sh --help`。
 
 ## 已有部署迁移
 
@@ -131,7 +132,7 @@ sudo ./deploy.sh --non-interactive --panel-access private \
 sudo docker compose ps
 sudo docker compose logs -f --tail=100 edge-stack
 sudo docker compose exec edge-stack edge status
-sudo docker compose exec edge-stack edge credentials   # 包含密码，按需执行
+sudo docker compose exec edge-stack edge credentials   # 含一次性认领码时不要分享
 sudo docker compose exec edge-stack edge links         # 包含节点凭据，按需执行
 sudo docker compose exec edge-stack edge rebuild
 sudo ./scripts/backup.sh

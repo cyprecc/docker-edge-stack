@@ -190,7 +190,10 @@ def add_inbound(state: dict, fields: dict, runtime: dict) -> dict:
     elif kind == "ss2022":
         item["server_key"] = key2022()
     elif kind in WS_PROTOCOLS:
-        item["path"] = "/ws/" + item["id"]
+        path = fields.get("path", "").strip()
+        if path and not re.fullmatch(r"/[A-Za-z0-9_/-]{1,95}", path):
+            raise Error("WebSocket 路径须以 / 开头，只含字母、数字、下划线、连字符和斜线。")
+        item["path"] = path or "/ws/" + item["id"]
     state["inbounds"].append(item)
     return item
 

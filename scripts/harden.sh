@@ -169,7 +169,7 @@ firewall_ports() {
   case ",$EDGE_PROTOCOLS," in *,vless,*) printf '%s/tcp\n' "$EDGE_VLESS_PORT" ;; esac
   case ",$EDGE_PROTOCOLS," in *,ss2022,*) printf '%s/tcp\n%s/udp\n' "$EDGE_SS_PORT" "$EDGE_SS_PORT" ;; esac
   case ",$EDGE_PROTOCOLS," in *,hysteria2,*) printf '%s/udp\n' "$EDGE_HY2_PORT" ;; esac
-  if [[ -n "$EDGE_DOMAIN" && ( "$EDGE_PANEL_ACCESS" == legacy || "${EDGE_SUBSCRIPTION_PORT:-0}" != 0 ) ]]; then
+  if [[ -n "$EDGE_DOMAIN" && ( "$EDGE_PANEL_ACCESS" != private || "${EDGE_SUBSCRIPTION_PORT:-0}" != 0 ) ]]; then
     printf '80/tcp\n'
   fi
   if [[ "${EDGE_SUBSCRIPTION_PORT:-0}" != 0 ]]; then

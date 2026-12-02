@@ -10,29 +10,36 @@ usage() {
   printf '%s\n' "Usage: sudo bash ${EDGE_INSTALLER_NAME:-${0##*/}} [--ip PUBLIC_IPV4] [--domain DNS_NAME]" \
     '          [--protocols vless,ss2022,hysteria2|all] [--vless-port PORT]' \
     '          [--panel-port PORT] [--ss-port PORT] [--hy2-port PORT]' \
-    'Fresh install: Debian/Ubuntu and Oracle Linux 9+ (systemd), Alpine 3.22+ (OpenRC).' \
+    '          [--panel-allow IP_OR_CIDR] [--firewall] [--upgrade]' \
+    'Debian/Ubuntu and Oracle Linux 9+ (systemd), Alpine 3.22+ (OpenRC).' \
+    '--upgrade preserves settings and makes a private backup before replacing the program.' \
     'Defaults: VLESS TCP 443 and private panel TCP 2087.' \
     'Installs distro dependencies and verified Linux binaries; no Docker or compilers.' \
-    'Does not change swap, firewall, SSH or sysctl settings.'
+    'Does not change swap, SSH or sysctl; --firewall opts into managed node rules.'
 }
 die() { printf 'install-native: %s\n' "$*" >&2; exit 1; }
-ip= domain= protocols=vless vless_port= panel_port= ss_port= hy2_port=
+ip= domain= protocols=vless vless_port= panel_port= ss_port= hy2_port= panel_allow=
+access=private firewall=0 upgrade=0 option_count=0
 while (($#)); do
   case "$1" in
     -h|--help) usage; exit 0 ;;
-    --ip|--domain|--protocols|--vless-port|--panel-port|--ss-port|--hy2-port)
+    --firewall) firewall=1; shift ;;
+    --upgrade) upgrade=1; shift ;;
+    --ip|--domain|--protocols|--vless-port|--panel-port|--ss-port|--hy2-port|--panel-allow)
       [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value"
+      option_count=$((option_count + 1))
       case "$1" in
         --ip) ip="$2" ;; --domain) domain="$2" ;; --protocols) protocols="$2" ;;
         --vless-port) vless_port="$2" ;; --panel-port) panel_port="$2" ;;
         --ss-port) ss_port="$2" ;; --hy2-port) hy2_port="$2" ;;
+        --panel-allow) panel_allow="$2"; access=direct ;;
       esac
       shift 2 ;;
     *) die "unknown option: $1 (use --help)" ;;
   esac
 done
 # These unquoted values are read by systemd or sourced by OpenRC.
-[[ "$ip" =~ ^[0-9.]*$ && "$domain" =~ ^[a-zA-Z0-9.-]*$ ]] || die 'invalid IP or domain'
+[[ "$ip" =~ ^[0-9.]*$ && "$domain" =~ ^[a-zA-Z0-9.-]*$ && "$panel_allow" =~ ^[0-9A-Fa-f:.,/]*$ ]] || die 'invalid IP, domain or trusted sources'
 for port in "$vless_port" "$panel_port" "$ss_port" "$hy2_port"; do
   [[ -z "$port" ]] && continue
   [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || die 'ports must be 1–65535'
@@ -62,17 +69,24 @@ esac
 if [[ $init == systemd ]]; then
   [[ -d /run/systemd/system ]] || die 'systemd must be running on the VPS'
   service_file="/etc/systemd/system/$unit"
-  [[ "$(systemctl show -p LoadState --value "$unit")" == not-found ]] || die 'edge-stack.service already exists'
+  if (( ! upgrade )); then
+    [[ "$(systemctl show -p LoadState --value "$unit")" == not-found ]] || die 'edge-stack.service already exists'
+  fi
 else
   [[ -d /run/openrc && -x /sbin/openrc-run ]] || die 'OpenRC must be running on the VPS'
   service_file=/etc/init.d/edge-stack
 fi
-if [[ -e "$prefix" || -L "$prefix" || -e "$config" || -e /var/lib/edge-stack ||
-      -e /usr/local/bin/edge-stack || -e "$service_file" ]]; then
-  die 'an installation or its data already exists; this installer will not overwrite it'
-fi
-if id edgestack >/dev/null 2>&1; then
-  die 'the edgestack account already exists; refusing to reuse it on a fresh install'
+if (( upgrade )); then
+  (( option_count == 0 )) || die 'use --upgrade without address, port, or protocol options; settings are kept'
+  [[ -f "$config/edge.env" && -f "$prefix/environment" && -f "$service_file" && -d /var/lib/edge-stack ]] || die 'no installed native EdgeStack found'
+  # Read only the installed protocol selection; shell settings are not evaluated by the installer.
+  protocols="$(awk -F= '$1=="EDGE_PROTOCOLS" {print $2; exit}' "$config/edge.env")"
+  [[ "$protocols" =~ ^(all|(vless|ss2022|hysteria2)(,(vless|ss2022|hysteria2))*)$ ]] || die 'invalid existing EDGE_PROTOCOLS'
+else
+  if [[ -e "$prefix" || -L "$prefix" || -e "$config" || -e /var/lib/edge-stack ||
+        -e /usr/local/bin/edge-stack || -e "$service_file" ]] || id edgestack >/dev/null 2>&1; then
+    die 'an installation or its data already exists; use --upgrade if already installed'
+  fi
 fi
 
 case "$ID" in
@@ -114,11 +128,13 @@ fi
 # Check listeners and settings before downloading binaries or changing a unit.
 rootfs="$ROOT/docker/rootfs"
 app="$rootfs/usr/local/lib/edge-stack"
-settings=("EDGE_PUBLIC_IP=$ip" "EDGE_DOMAIN=$domain" 'EDGE_PANEL_ACCESS=private'
+settings=("EDGE_PUBLIC_IP=$ip" "EDGE_DOMAIN=$domain" "EDGE_PANEL_ACCESS=$access" "EDGE_PANEL_ALLOW=$panel_allow"
           "EDGE_PROTOCOLS=$protocols" "EDGE_VLESS_PORT=$vless_port" "EDGE_PANEL_PORT=$panel_port"
           "EDGE_SS_PORT=$ss_port" "EDGE_HY2_PORT=$hy2_port" "EDGE_INIT=$init")
-env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${settings[@]}" EDGE_DATA_DIR=/var/lib/edge-stack PYTHONDONTWRITEBYTECODE=1 \
-  /usr/bin/python3 "$app/edge.py" install-preflight
+if (( ! upgrade )); then
+  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${settings[@]}" EDGE_DATA_DIR=/var/lib/edge-stack PYTHONDONTWRITEBYTECODE=1 \
+    /usr/bin/python3 "$app/edge.py" install-preflight
+fi
 
 # Stage under /opt; /tmp may be backed by RAM on the machines this targets.
 stage=$(mktemp -d /opt/.edgestack-install.XXXXXXXX)
@@ -133,20 +149,36 @@ install -m 0644 "$rootfs"/usr/share/edge-stack/manager/* "$stage/share/manager/"
 install -m 0644 "$ROOT/native/environment" "$stage/environment"
 install -m 0755 "$rootfs/usr/local/bin/edge" "$rootfs/usr/local/bin/edge-healthcheck" "$ROOT/native/start" "$stage/bin/"
 
-if [[ $init == openrc ]]; then
-  addgroup -S edgestack
-  adduser -S -D -H -G edgestack -h /var/lib/edge-stack -s /sbin/nologin edgestack
-else
-  useradd --system --user-group --home-dir /var/lib/edge-stack --shell /usr/sbin/nologin edgestack
-fi
+service_action() {
+  if [[ $init == openrc ]]; then rc-service edge-stack "$1"; else systemctl "$1" "$unit"; fi
+}
 chmod 0755 "$stage"
+if (( upgrade )); then
+  backup=$(mktemp -d /opt/edge-stack-backup.XXXXXXXX)
+  service_action stop
+  cp -p -- "$service_file" "$backup/service"
+  cp -p -- /usr/local/bin/edge-stack "$backup/cli"
+  if ! tar -czf "$backup/state.tar.gz" -C / etc/edge-stack var/lib/edge-stack; then
+    service_action start
+    die 'backup failed; kept the previous installation'
+  fi
+  mv -T -- "$prefix" "$backup/program"
+  printf 'Previous program, service, CLI and private state backup: %s\n' "$backup"
+else
+  if [[ $init == openrc ]]; then
+    addgroup -S edgestack
+    adduser -S -D -H -G edgestack -h /var/lib/edge-stack -s /sbin/nologin edgestack
+  else
+    useradd --system --user-group --home-dir /var/lib/edge-stack --shell /usr/sbin/nologin edgestack
+  fi
+  install -d -m 0700 "$config"
+  (umask 077; printf '%s\n' "${settings[@]}" > "$config/edge.env")
+fi
 mv -T -- "$stage" "$prefix"
-install -d -m 0700 "$config"
-(umask 077; printf '%s\n' "${settings[@]}" > "$config/edge.env")
 install -m 0755 "$ROOT/native/edge-stack" /usr/local/bin/edge-stack
 if [[ $init == openrc ]]; then
   install -m 0755 "$ROOT/native/edge-stack.openrc" "$service_file"
-  rc-service edge-stack start || die 'OpenRC could not start EdgeStack; installation files were kept'
+  rc-service edge-stack start || die 'OpenRC could not start EdgeStack; installation files and any backup were kept'
 else
   install -m 0644 "$ROOT/native/$unit" "$service_file"
   if [[ $ID == ol ]] && command -v restorecon >/dev/null; then
@@ -159,7 +191,8 @@ for ((attempt=0; attempt<15; attempt++)); do
   if /usr/local/bin/edge-stack health >/dev/null 2>&1; then
     if [[ $init == openrc ]]; then rc-update add edge-stack default; else systemctl enable "$unit"; fi
     /usr/local/bin/edge-stack info
-    printf '%s\n' 'Open /manage/ over the printed tunnel. Login: edge-stack credentials (run as root or with sudo).'
+    if (( firewall )); then bash "$ROOT/scripts/setup-firewall.sh" /var/lib/edge-stack; fi
+    printf '%s\n' 'First setup code / username: sudo edge-stack credentials'
     exit 0
   fi
   sleep 1

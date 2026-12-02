@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "2.0.3"
+VERSION = "2.1.0"
 DATA = Path(os.environ.get("EDGE_DATA_DIR", "/data")).resolve()
 # Docker keeps its original locations; native installs use dedicated package, state
 # and socket directories rather than writing to the host's /data or /run.
@@ -294,7 +294,7 @@ def caddy_hash(password: str) -> str:
     return value[0]
 
 
-def ensure_secrets(protocols: list[str]) -> dict:
+def ensure_secrets(protocols: list[str], *, legacy: bool = False) -> dict:
     stored = load_secrets()
     values = dict(stored)
 
@@ -307,7 +307,6 @@ def ensure_secrets(protocols: list[str]) -> dict:
         "hy2_password": env("EDGE_HY2_PASSWORD"),
         "hy2_obfs_password": env("EDGE_HY2_OBFS_PASSWORD"),
         "sub_token": env("EDGE_SUB_TOKEN"),
-        "panel_password": env("EDGE_PANEL_PASSWORD"),
     }
     for key, value in overrides.items():
         if value:
@@ -325,13 +324,13 @@ def ensure_secrets(protocols: list[str]) -> dict:
     if not re.fullmatch(r"[0-9a-fA-F]{16,64}", values["sub_token"]):
         raise ConfigError("EDGE_SUB_TOKEN must be 16-64 hex characters")
 
-    if not values.get("panel_password"):
-        values["panel_password"] = secrets.token_hex(12)
-    password = str(values["panel_password"])
-    if len(password) < 8:
-        raise ConfigError("EDGE_PANEL_PASSWORD must be at least 8 characters")
-    if "\n" in password or "\r" in password:
-        raise ConfigError("EDGE_PANEL_PASSWORD must not contain newlines")
+    if legacy:
+        password = env("EDGE_PANEL_PASSWORD") or values.get("panel_password") or secrets.token_hex(12)
+        if len(password) < 8 or "\n" in password or "\r" in password:
+            raise ConfigError("legacy panel password must have at least 8 characters and no newlines")
+        values["panel_password"] = password
+    else:
+        values.pop("panel_password", None)
 
     save_secrets(values)
     return values
@@ -466,8 +465,8 @@ def panel_access() -> str:
         value = read_json(runtime_file).get("panel_access", "legacy")
     if not value:
         return "private"
-    if value not in ("private", "public", "legacy"):
-        raise ConfigError("EDGE_PANEL_ACCESS must be private, public or legacy")
+    if value not in ("private", "direct", "public", "legacy"):
+        raise ConfigError("EDGE_PANEL_ACCESS must be private, direct, public or legacy")
     return value
 
 
@@ -508,8 +507,18 @@ def resolve_settings(protocols: list[str] | None = None) -> dict:
 
     access = panel_access()
     legacy = access == "legacy"
-    public = access == "public"
-    default_port = 17890 if public else 8443 if domain and legacy else 2087
+    direct = access == "direct"
+    public = access == "public" or (direct and bool(domain))
+    panel_allow = []
+    if direct:
+        try:
+            panel_allow = [str(ipaddress.ip_network(value.strip(), strict=False))
+                           for value in env("EDGE_PANEL_ALLOW").split(",") if value.strip()]
+        except ValueError as exc:
+            raise ConfigError("EDGE_PANEL_ALLOW must contain trusted IP addresses or CIDRs") from exc
+        if not panel_allow or any(ipaddress.ip_network(value).prefixlen == 0 for value in panel_allow):
+            raise ConfigError("direct panel access requires EDGE_PANEL_ALLOW with trusted management IPs")
+    default_port = 17890 if access == "public" else 8443 if domain and legacy else 2087
     if access == previous.get("panel_access", "legacy"):
         default_port = previous.get("panel_port", default_port)
     panel_port = parse_port(env_int("EDGE_PANEL_PORT", default_port), "EDGE_PANEL_PORT")
@@ -593,7 +602,7 @@ def resolve_settings(protocols: list[str] | None = None) -> dict:
         panel_scheme = "https"
     else:
         panel_scheme = "http"
-    panel_host = public_host if (legacy or public) else "127.0.0.1"
+    panel_host = public_host if access != "private" else "127.0.0.1"
     panel_url = make_url(panel_scheme, panel_host, panel_port)
     sub_host, sub_scheme, sub_port = panel_host, panel_scheme, panel_port
     if subscription_port:
@@ -612,6 +621,7 @@ def resolve_settings(protocols: list[str] | None = None) -> dict:
         "panel_port": panel_port,
         "panel_user": panel_user,
         "panel_url": panel_url,
+        "panel_allow": panel_allow,
         "subscription_port": subscription_port,
         "public_subscription": legacy or bool(subscription_port),
         "acme_enabled": acme_enabled,
@@ -646,7 +656,9 @@ def build_config(secrets_value: dict, protocols: list[str] | None = None) -> dic
     for key, suffix in (("sub_url", ".txt"), ("clash_url", ".yaml"), ("qx_url", ".qx.txt")):
         config[key] = make_url(scheme, host, port, path + suffix)
     protocols = config["protocols"]
-    keys = ["sub_token", "panel_password"]
+    keys = ["sub_token"]
+    if config["panel_access"] == "legacy" and "panel_password" in secrets_value:
+        keys.append("panel_password")
     if "vless" in protocols:
         keys.extend(("uuid", "reality_private", "reality_public", "short_id"))
     if "ss2022" in protocols:
@@ -686,6 +698,8 @@ def install_preflight() -> None:
     from manager import store
 
     c = resolve_settings()
+    if not management_enabled(c) and not (DATA / "runtime.json").exists():
+        raise ConfigError("legacy is available only to preserve a previous deployment")
     state, _ = store.existing_state(DATA / store.FILENAME)
     store.validate_ports(c, state)
     managed = {address for item in state["inbounds"] if store.inbound_active(c, item)
@@ -887,7 +901,7 @@ def hysteria_config(c: dict, *, data: Path | None = None, port: int | None = Non
 
 
 def management_enabled(c: dict) -> bool:
-    return c["panel_access"] in ("private", "public")
+    return c["panel_access"] != "legacy"
 
 
 def _panel_routes(c: dict, hash_value: str, https: bool) -> str:
@@ -902,15 +916,32 @@ def _panel_routes(c: dict, hash_value: str, https: bool) -> str:
     if https:
         security_headers += '                Strict-Transport-Security "max-age=31536000"\n'
     security_headers += "                -Server\n            }\n"
-    subscription = _subscription_routes() if c["panel_access"] == "legacy" else ""
-    management = ""
+    address_guard = ""
+    hosts = c.get("panel_allow", [])
+    if hosts:
+        address_guard = f"        @untrusted not remote_ip 127.0.0.1 ::1 {' '.join(hosts)}\n        respond @untrusted 404\n"
     if management_enabled(c):
-        management = f"""            redir /manage /manage/ 308
-            handle_path /manage/* {{
-                reverse_proxy unix/{MANAGER_SOCKET} {{
-                    header_up -Authorization
-                }}
+        handlers = f"""        handle {{
+{security_headers}            @console path /manage/*
+            header @console Content-Security-Policy "default-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            redir /manage /manage/ 308
+            reverse_proxy unix/{MANAGER_SOCKET} {{
+                header_up -Authorization
+                header_up X-Edge-HTTPS {1 if https else 0}
+                header_up X-Edge-Client {{http.request.remote.host}}
             }}
+        }}
+"""
+    else:
+        handlers = _subscription_routes() + f"""        handle {{
+            basic_auth {{
+                "{c['panel_user']}" {hash_value}
+            }}
+{security_headers}            root * "{DATA / 'panel'}"
+            file_server {{
+                hide .*
+            }}
+        }}
 """
     return f"""    route {{
         @localHealth {{
@@ -919,18 +950,7 @@ def _panel_routes(c: dict, hash_value: str, https: bool) -> str:
         }}
         respond @localHealth "ok" 200
         respond /healthz 404
-{subscription}        handle {{
-            basic_auth {{
-                "{c['panel_user']}" {hash_value}
-            }}
-{security_headers}{management}            handle {{
-                root * "{DATA / 'panel'}"
-                file_server {{
-                    hide .*
-                }}
-            }}
-        }}
-    }}
+{address_guard}{handlers}    }}
 """
 
 
@@ -1302,7 +1322,7 @@ def render_panel(c: dict) -> None:
         .replace("{{IP}}", html.escape(c["public_host"]))
         .replace("{{ACTIVE_PROTOCOLS}}", html.escape(" · ".join(NODE_META[p][0] for p in protocols)))
         .replace("{{MANAGE_LINK}}", '<a class="btn" href="/manage/">打开管理后台</a>'
-                 if c.get("panel_access") in ("private", "public") else "")
+                 if management_enabled(c) else "")
         .replace("{{SUB_SHARE}}", sub_share)
         .replace("{{SUB_QR}}", sub_qr)
         .replace("{{SUB_URL}}", html.escape(sub_paths[0], quote=True))
@@ -1380,11 +1400,21 @@ def bootstrap() -> None:
         os.chmod(path, 0o700)
 
     protocols = enabled_protocols()
-    secrets_value = ensure_secrets(protocols)
+    access = panel_access()
+    if access == "legacy" and not (DATA / "runtime.json").exists():
+        raise ConfigError("legacy is available only to preserve a previous deployment")
+    secrets_value = ensure_secrets(protocols, legacy=access == "legacy")
     c = build_config(secrets_value, protocols)
-    password_hash = caddy_hash(c["panel_password"])
+    password_hash = caddy_hash(c["panel_password"]) if access == "legacy" else ""
+    if access != "legacy":
+        from manager.auth import Auth
 
-    from manager import configs, store
+        old_path = DATA / "runtime.json"
+        old = read_json(old_path) if old_path.exists() else {}
+        # Preserve earlier operators; never reopen setup when an account exists.
+        Auth(DATA).initialize(old.get("panel_user", ""), old.get("panel_password", ""))
+
+    from manager import configs, firewall, store
 
     state, revoked = store.existing_state(DATA / store.FILENAME)
     store.validate_ports(c, state)
@@ -1411,11 +1441,13 @@ def bootstrap() -> None:
 
     validate_configs(c)
     render_panel(c)
+    firewall.publish(DATA, c, state, revoked)
 
     # runtime.json is root-only and contains the generated credentials.  It is
     # used by `edge rebuild` and by the operator CLI; it is never served.
     runtime = dict(c)
-    runtime["panel_password_hash"] = password_hash
+    if password_hash:
+        runtime["panel_password_hash"] = password_hash
     write_json(DATA / "runtime.json", runtime, 0o600)
 
     log(f"ready: mode={c['mode']} panel={c['panel_url']}")
@@ -1438,10 +1470,28 @@ def rebuild_panel() -> None:
 def print_credentials() -> None:
     runtime = read_json(DATA / "runtime.json")
     print(f"panel: {runtime['panel_url']}")
-    print(f"user:  {runtime['panel_user']}")
-    print(f"pass:  {runtime['panel_password']}")
+    if runtime["panel_access"] == "legacy":
+        print(f"user:  {runtime['panel_user']}")
+        print(f"pass:  {runtime['panel_password']}")
+    else:
+        from manager.auth import Auth
+
+        username, claim = Auth(DATA).identity()
+        if claim:
+            print(f"setup: {claim}  (one-time code; set your account at /manage/setup)")
+        else:
+            print(f"user:  {username}  (password is not stored in plaintext)")
     if runtime.get("public_subscription", True):
         print(f"sub:   {runtime['sub_url']}")
+
+
+def reset_login() -> None:
+    from manager.auth import Auth
+
+    if not management_enabled(read_json(DATA / "runtime.json")):
+        raise ConfigError("migrate from legacy mode before resetting web login")
+    Auth(DATA).reset()
+    print_credentials()
 
 
 def print_info() -> None:
@@ -1452,7 +1502,7 @@ def print_info() -> None:
     if runtime.get("panel_access") == "private":
         port = runtime["panel_port"]
         print(f"tunnel:   ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} USER@{runtime['public_ip']}")
-    print(f"user:     {runtime['panel_user']}")
+    print("account:  run edge credentials for the setup code or existing username")
     print("sub:      " + ("public (see edge credentials)" if runtime.get("public_subscription", True)
                             else "private downloads only"))
     for protocol in protocols_for(runtime):
@@ -1499,12 +1549,14 @@ def main(argv: list[str]) -> int:
             write_supervisor_config(protocols_for(c), management_enabled(c))
         elif command == "credentials":
             print_credentials()
+        elif command == "reset-login":
+            reset_login()
         elif command == "info":
             print_info()
         elif command in {"links", "sub"}:
             print((DATA / "links" / ("all.txt" if command == "links" else "sub.txt")).read_text(), end="")
         else:
-            print("usage: edge.py {bootstrap|prepare|install-preflight|detect-ip|bind-domain|panel|panel-access|protocols|managed-ports|supervisor-config|credentials|info|links|sub}", file=sys.stderr)
+            print("usage: edge.py {bootstrap|prepare|install-preflight|detect-ip|bind-domain|panel|panel-access|protocols|managed-ports|supervisor-config|credentials|reset-login|info|links|sub}", file=sys.stderr)
             return 2
     except ConfigError as exc:
         print(f"[edge-stack] ERROR: {exc}", file=sys.stderr, flush=True)
