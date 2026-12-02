@@ -6,10 +6,17 @@
 !.env.example
 data
 backups
+**/__pycache__
+**/*.pyc
 *.md
 LICENSE
 SECURITY.md
 CHANGELOG.md
 scripts
+native
+install-native.sh
 examples
+docs
+tests
 compose.yaml
+dist

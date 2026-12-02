@@ -17,24 +17,52 @@ Do not paste any of the following into an issue, pull request, chat, or log:
 EdgeStack is a self-hosted proxy panel. It is designed for a single trusted
 operator, not as a multi-tenant control plane.
 
-- **Panel access** uses HTTP Basic Auth. Domain mode puts it behind Caddy with a
-  publicly trusted certificate. IP mode is HTTP only; use an SSH tunnel or put
-  a TLS reverse proxy in front of it if the network is untrusted.
-- **Subscription URLs** contain a random token. Anyone with the token can read
-  the node credentials. Treat the token like a password.
+- **Panel access** uses Basic Auth on loopback for new installations, regardless
+  of the address advertised in node links. Access it through an SSH tunnel.
+  The Docker installer's explicit `--panel-access public` publishes the HTTPS
+  console: restrict the source addresses in your cloud firewall and verify the
+  certificate before sending credentials. Existing public/legacy panels are
+  not migrated automatically; legacy IP mode is unencrypted HTTP. `/healthz`
+  only answers loopback peers; never forward the panel through a public reverse
+  proxy in private mode. The subscription listener never serves management.
+- **Subscription URLs** contain a bearer token. Anyone with it can read the
+  node credentials. New public subscriptions are opt-in and use a separate
+  HTTPS listener which never serves the dashboard. Caddy access logs are off;
+  legacy log files are not removed. If a token was exposed, rotate it. This does
+  not revoke credentials already downloaded by clients.
 - **REALITY** is camouflage, not a vulnerability fix. The configured SNI and
-  destination must be reachable and consistent.
-- **Hysteria2** uses a generated self-signed certificate; clients set
-  `insecure=1`. The QUIC password and obfuscation password are the real access
-  controls.
+  destination must be reachable and consistent. Use an authorized target. If
+  `EDGE_REALITY_DEST` is empty it follows `EDGE_SNI` on port 443; an explicitly
+  configured backend is retained.
+- **Client egress**: With host networking, a device credential must not double as
+  access to the VPS's internal network. The pinned Xray Freedom outbound has a
+  private/reserved-IP policy. SS (including AEAD) and Hysteria2 use native ACLs
+  for original and managed listeners, including loopback, RFC 1918, shared,
+  link-local and IPv6 ULA destinations. IP rules also apply to resolved names.
+  This changes existing private-network use; it does not protect services on
+  globally routed addresses or replace the host/cloud firewall. Use the cloud
+  provider's metadata protections as well. Hysteria uses a local 404 unless
+  `EDGE_MASQUERADE_URL` explicitly selects an operator-controlled upstream.
+- **Managed TCP TLS templates** use a certificate pin in native exports when running with a generated certificate. Only a certificate installed by the operator enables generic share links. Keep private keys out of the Docker build context and client exports.
+- **Hysteria2** uses a generated self-signed certificate. New managed exports pin
+  its SHA-256 digest; use a client that enforces the pin (official Hysteria
+  config or Mihomo provider). Original exports still skip validation for
+  compatibility. Re-export managed profiles if the certificate is replaced.
 - **Container** runs as root inside the container because it binds privileged
   ports and manages `/data`. Compose drops all capabilities except
   `NET_BIND_SERVICE` and sets `no-new-privileges`.
-- **Host hardening** is optional and idempotent. deploy.sh enables it by default;
-  `--no-hardening` skips sysctl/swap/fail2ban/SSH changes but still opens the
-  configured firewall ports. It never disables SSH password login unless
-  `/root/.ssh/authorized_keys` already contains a usable key and
-  `EDGE_SSH_DISABLE_PASSWORD=1` is explicitly set.
+- **Native deployment** runs under the dedicated `edgestack` account with only
+  `CAP_NET_BIND_SERVICE`. Its settings and credentials stay in `/etc/edge-stack`
+  and `/var/lib/edge-stack`; it defaults to the same loopback panel and ACLs.
+- **Host changes** are opt-in: `--hardening` for host tuning and `--firewall`
+  to add rules to an already-active host firewall. Review the settings first.
+  SSH password authentication is only changed when hardening is requested,
+  `EDGE_SSH_DISABLE_PASSWORD=1` is set, the root authorized-keys file has a
+  non-comment entry and the generated sshd configuration passes validation.
+  Test key-based login before setting it.
+- **Trust local files.** Keep `.env` and `data/` private. Shell deployment tools
+  source local `.env`; never source or restore untrusted ones. Existing backup
+  scripts create private but unencrypted archives.
 
 ## Secret rotation
 

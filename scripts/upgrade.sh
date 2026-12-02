@@ -47,11 +47,20 @@ if docker image inspect "$image" >/dev/null 2>&1; then
 fi
 
 if [[ $NO_BUILD -eq 1 ]]; then
-  "${COMPOSE[@]}" pull || true
+  "${COMPOSE[@]}" pull
 else
   "${COMPOSE[@]}" build --pull
 fi
-"${COMPOSE[@]}" up -d --remove-orphans
+access="$(EDGE_DATA_DIR="$ROOT/data" python3 "$ROOT/docker/rootfs/usr/local/lib/edge-stack/edge.py" panel-access)"
+# shellcheck source=scripts/check-image.sh
+source "$ROOT/scripts/check-image.sh"
+if [[ "$access" == private ]]; then
+  require_panel_access_image "$image" || die "refusing to activate an image that would expose the private panel"
+fi
+if [[ -f "$ROOT/data/management.sqlite3" ]]; then
+  require_manager_image "$image" || die "this image cannot load the managed inbounds"
+fi
+"${COMPOSE[@]}" up -d --no-build --pull never --remove-orphans
 
 health="unknown"
 for _ in $(seq 1 60); do
@@ -68,7 +77,11 @@ if [[ "$health" != "healthy" ]]; then
   cat >&2 <<'EOF'
 [upgrade] The previous image is tagged edge-stack:rollback.
 [upgrade] To roll back:
-  EDGE_IMAGE=edge-stack:rollback docker compose up -d --force-recreate
+  For a private panel, verify that the rollback image supports panel access:
+    docker image inspect -f '{{index .Config.Labels "io.edgestack.panel-access"}}' edge-stack:rollback
+  If a management database exists, also require io.edgestack.manager=3.
+  If compatible, activate it with:
+    EDGE_IMAGE=edge-stack:rollback docker compose up -d --no-build --force-recreate
 EOF
   exit 1
 fi

@@ -15,7 +15,7 @@ services:
     hostname: edge-stack
     network_mode: host
     env_file:
-      - .env
+      - ${EDGE_ENV_FILE:-.env}
     volumes:
       - ./data:/data
     restart: unless-stopped

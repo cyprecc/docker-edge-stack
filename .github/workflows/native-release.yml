@@ -1,0 +1,35 @@
+name: native release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publish-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package native installer
+        run: |
+          bash scripts/package-native.sh dist/native
+          (cd dist/native && sha256sum -c edge-stack-install.sh.sha256)
+          bash dist/native/edge-stack-install.sh --help
+
+      - name: Attach installer to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          assets=(dist/native/edge-stack-install.sh dist/native/edge-stack-install.sh.sha256)
+          if gh release view --repo "$GITHUB_REPOSITORY" -- "$TAG" >/dev/null 2>&1; then
+            gh release upload --repo "$GITHUB_REPOSITORY" -- "$TAG" "${assets[@]}"
+          else
+            metadata=()
+            if [[ "$TAG" == *-* ]]; then metadata+=(--prerelease); fi
+            gh release create --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY" \
+              "${metadata[@]}" -- "$TAG" "${assets[@]}"
+          fi

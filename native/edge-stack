@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+# Operator wrapper. The service receives these same paths from systemd.
+set -a
+# shellcheck disable=SC1091
+source /opt/edge-stack/environment
+set +a
+if [[ $EUID != 0 ]]; then
+  printf '%s\n' 'Run with sudo: edge-stack manages a private service.' >&2
+  exit 1
+fi
+case "${1:-info}" in
+  restart) exec systemctl restart edge-stack.service ;;
+  # The helper reads service-writable data; do not run it as root.
+  health) exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge-healthcheck" ;;
+  *) exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge" "$@" ;;
+esac

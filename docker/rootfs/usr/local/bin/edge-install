@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Run with Docker on a Linux VPS. Requires the local Unix-socket daemon.
+set -Eeuo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: edge-install [options]
+
+Detects the public IPv4 automatically. New installations keep the console on
+loopback; open http://127.0.0.1:2087/manage/ through an SSH tunnel.
+
+  --ip PUBLIC_IPV4        pin this public IPv4 (normally auto-detected)
+  --domain DNS_NAME       advertise this DNS name instead of the IP
+  --panel-access MODE     private (fresh install), public or legacy
+                          public opts into a directly reachable HTTPS console
+  --protocols LIST        vless,ss2022,hysteria2 or all (default: vless)
+                          vless also enables Trojan and TLS/WebSocket templates
+                          ss2022 also enables the traditional AEAD template
+  --panel-port PORT       console port (private: 2087; public: 17890)
+  --vless-port PORT       initial VLESS TCP port (default: 443)
+  --ss-port PORT          initial SS2022 TCP+UDP port (IP 8443 / DNS 9443)
+  --hy2-port PORT         initial Hysteria2 UDP port (default: 443)
+  --dir ABSOLUTE_PATH      host data directory (default: /opt/edge-stack)
+  --name NAME             container name (default: edge-stack)
+  --image IMAGE           deployment image (default: holliscc/edge-stack:2.0.2)
+
+Creates one container and keeps its data on the host. Does not change DNS,
+Nginx, cloud security groups, or the firewall. Refuses to replace an existing
+container; use the documented upgrade procedure to preserve its environment.
+EOF
+}
+
+die() { printf 'edge-install: %s\n' "$*" >&2; exit 1; }
+install_dir=/opt/edge-stack
+name=edge-stack
+image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.0.2}"
+# Empty overrides let the runtime select fresh defaults or reuse installed policy.
+protocols= panel= access=
+ip= domain= vless= ss= hy2=
+while (($#)); do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --ip|--domain|--protocols|--panel-port|--vless-port|--ss-port|--hy2-port|--dir|--name|--image|--panel-access)
+      [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value"
+      case "$1" in
+        --ip) ip="$2" ;; --domain) domain="$2" ;; --protocols) protocols="$2" ;;
+        --panel-port) panel="$2" ;; --vless-port) vless="$2" ;; --ss-port) ss="$2" ;; --hy2-port) hy2="$2" ;;
+        --dir) install_dir="$2" ;; --name) name="$2" ;; --image) image="$2" ;; --panel-access) access="$2" ;;
+      esac
+      shift 2 ;;
+    *) die "unknown option: $1 (use --help)" ;;
+  esac
+done
+for port in "$panel" "$vless" "$ss" "$hy2"; do
+  [[ -z "$port" ]] && continue
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || die "ports must be numbers from 1 to 65535"
+done
+[[ -z "$access" || "$access" =~ ^(private|public|legacy)$ ]] || die "--panel-access must be private, public or legacy"
+[[ "$install_dir" == /* && "$install_dir" != / ]] || die "--dir must be an absolute host directory"
+[[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid container name"
+[[ "$image" != -* && "$image" != *[[:space:]]* ]] || die "invalid image reference"
+[[ "$(uname -s)" == Linux ]] || die "run on the Linux VPS itself"
+command -v docker >/dev/null || die "install Docker Engine on the VPS first"
+endpoint="${DOCKER_HOST:-}"
+if [[ -n "${DOCKER_CONTEXT:-}" || -z "$endpoint" ]]; then
+  endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
+fi
+[[ "$endpoint" == unix://* ]] || die "use the VPS's local Unix-socket Docker daemon"
+[[ "$(docker info --format '{{.OSType}}')" == linux ]] || die "use Docker Engine on the Linux VPS"
+if docker container inspect "$name" >/dev/null 2>&1; then die "container $name already exists; use the upgrade procedure"; fi
+
+if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
+label="$(docker image inspect -f '{{index .Config.Labels "io.edgestack.manager"}}' "$image")"
+[[ "$label" == 3 ]] || die "use a published EdgeStack 2.0 image; older images will not install safely"
+
+args=(--network host --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true
+      -e EDGE_PANEL_ACCESS="$access" -e EDGE_DOMAIN="$domain" -e EDGE_PUBLIC_IP="$ip"
+      -e EDGE_PROTOCOLS="$protocols" -e EDGE_PANEL_PORT="$panel" -e EDGE_SUBSCRIPTION_PORT=0
+      -e EDGE_VLESS_PORT="$vless" -e EDGE_SS_PORT="$ss" -e EDGE_HY2_PORT="$hy2")
+data=(--mount "type=bind,src=$install_dir/data,dst=/data,bind-create-src")
+docker run --rm "${data[@]}" "${args[@]}" --entrypoint python3 "$image" /usr/local/lib/edge-stack/edge.py install-preflight
+
+docker run -d --name "$name" --restart unless-stopped --stop-timeout 30 \
+  --log-driver json-file --log-opt max-size=20m --log-opt max-file=3 \
+  "${data[@]}" "${args[@]}" "$image" >/dev/null
+
+echo "Starting $name…"
+for ((attempt=1; attempt<=70; attempt++)); do
+  if docker exec "$name" edge-healthcheck >/dev/null 2>&1; then
+    docker exec "$name" edge info
+    printf 'Console login: docker exec %s edge credentials\n' "$name"
+    printf 'Data is in %s/data\n' "$install_dir"
+    exit 0
+  fi
+  running="$(docker container inspect -f '{{.State.Running}}' "$name")"
+  [[ "$running" == true ]] || break
+  sleep 1
+done
+die "the installer kept the container and data for diagnosis; run docker logs --tail 60 $name"

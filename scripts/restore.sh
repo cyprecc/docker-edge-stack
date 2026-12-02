@@ -56,8 +56,26 @@ find data -type f -exec chmod 600 {} + 2>/dev/null || true
 find data/panel -type f -exec chmod 644 {} + 2>/dev/null || true
 
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  log "starting EdgeStack"
-  docker compose up -d --remove-orphans
+  if ! (
+    set -a
+    # shellcheck disable=SC1091
+    source .env
+    set +a
+    access="$(EDGE_DATA_DIR="$ROOT/data" python3 "$ROOT/docker/rootfs/usr/local/lib/edge-stack/edge.py" panel-access)" || exit 1
+    # shellcheck source=scripts/check-image.sh
+    source "$ROOT/scripts/check-image.sh"
+    image="${EDGE_IMAGE:-edge-stack:local}"
+    if [[ "$access" == private ]]; then
+      require_panel_access_image "$image" || exit 1
+    fi
+    if [[ -f "$ROOT/data/management.sqlite3" ]]; then
+      require_manager_image "$image" || exit 1
+    fi
+    log "starting EdgeStack"
+    docker compose up -d --no-build --pull never --remove-orphans
+  ); then
+    die "files restored but the container was not started; confirm the image and run sudo ./deploy.sh"
+  fi
   log "restore complete; check: docker compose exec edge-stack edge status"
 else
   log "restore complete; start with: docker compose up -d"

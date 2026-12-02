@@ -1,25 +1,45 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-for process in xray ssserver hysteria caddy; do
-  if ! pgrep -x "$process" >/dev/null 2>&1; then
-    echo "missing process: $process"
-    exit 1
-  fi
-done
-
-if [[ ! -r /data/runtime.env ]]; then
-  echo "missing /data/runtime.env"
+runtime="${EDGE_DATA_DIR:-/data}/runtime.env"
+if [[ ! -r "$runtime" ]]; then
+  echo "missing $runtime"
   exit 1
 fi
 # shellcheck disable=SC1091
-source /data/runtime.env
+source "$runtime"
 
-if [[ "${EDGE_MODE}" == "domain" ]]; then
-  curl -fsSk --max-time 6 \
+# Supervisor only contains enabled services. Wait for their startsecs window
+# rather than treating a process that is about to fail startup as healthy.
+if ! status="$(supervisorctl -c "${EDGE_RUN_DIR:-/run}/edge-supervisord.conf" status 2>&1)"; then
+  printf '%s\n' "$status"
+  exit 1
+fi
+if ! awk 'NF >= 2 { count++; if ($2 != "RUNNING") failed = 1 } END { exit(count == 0 || failed) }' <<<"$status"; then
+  printf '%s\n' "$status"
+  exit 1
+fi
+
+if [[ "${EDGE_PANEL_ACCESS:-}" == "public" ]]; then
+  # The catch-all site serves the self-signed certificate even before ACME
+  # issues the domain certificate, so loopback always works.
+  curl --noproxy '*' -fsSk --max-time 4 \
+    "https://127.0.0.1:${EDGE_PANEL_PORT}/healthz" >/dev/null
+elif [[ "${EDGE_PANEL_SCHEME}" == "https" ]]; then
+  curl --noproxy '*' -fsSk --max-time 4 \
     --resolve "${EDGE_DOMAIN}:${EDGE_PANEL_PORT}:127.0.0.1" \
-    "${EDGE_PANEL_SCHEME}://${EDGE_DOMAIN}:${EDGE_PANEL_PORT}/healthz" >/dev/null
+    "https://${EDGE_DOMAIN}:${EDGE_PANEL_PORT}/healthz" >/dev/null
 else
-  curl -fsS --max-time 6 \
+  curl --noproxy '*' -fsS --max-time 4 \
     "http://127.0.0.1:${EDGE_PANEL_PORT}/healthz" >/dev/null
+fi
+
+# The subscription listener is deliberately not given a health endpoint.
+# A missing token must return 404 over TLS. The handshake will fail if Caddy
+# has not obtained a certificate yet (allowing the staging CA for tests).
+if [[ "${EDGE_SUBSCRIPTION_PORT:-0}" != 0 ]]; then
+  status="$(curl --noproxy '*' -sSk --max-time 4 -o /dev/null -w '%{http_code}' \
+    --resolve "${EDGE_DOMAIN}:${EDGE_SUBSCRIPTION_PORT}:127.0.0.1" \
+    "https://${EDGE_DOMAIN}:${EDGE_SUBSCRIPTION_PORT}/")"
+  [[ "$status" == 404 ]] || { echo "unexpected public subscription response: $status"; exit 1; }
 fi
