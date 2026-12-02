@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# EdgeStack: Xray (VLESS REALITY) + Shadowsocks 2022 + Hysteria2 + Caddy
+# EdgeStack: Xray + Shadowsocks 2022 + Hysteria2 + sing-box + Caddy
 # Multi-arch build: docker buildx build --platform linux/amd64,linux/arm64 .
 #
 ARG DEBIAN_RELEASE=bookworm-slim
@@ -31,7 +31,7 @@ ARG SOURCE_URL=https://github.com/cyprecc/docker-edge-stack
 LABEL org.opencontainers.image.title="EdgeStack" \
       org.opencontainers.image.description="Self-hosted proxy stack with a private multi-protocol console" \
       org.opencontainers.image.source="${SOURCE_URL}" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="MIT AND GPL-3.0-or-later" \
       io.edgestack.panel-access="1" \
       io.edgestack.manager="3" \
       org.opencontainers.image.version="${XRAY_VERSION}-${HYSTERIA_VERSION}-${SHADOWSOCKS_VERSION}-${CADDY_VERSION}"
@@ -51,7 +51,7 @@ RUN set -eux; \
     ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 
 COPY --from=fetch /out/bin/ /usr/local/bin/
-COPY --from=fetch /out/share/xray/ /usr/local/share/xray/
+COPY --from=fetch /out/share/ /usr/local/share/
 
 COPY docker/rootfs/ /
 COPY scripts/setup-firewall.sh scripts/edge-firewall.py /usr/local/share/edge-stack/host/
@@ -61,7 +61,7 @@ RUN set -eux; \
       /usr/local/bin/edge /usr/local/bin/xray /usr/local/bin/hysteria \
       /usr/local/bin/ssserver /usr/local/bin/caddy; \
     python3 -m py_compile /usr/local/lib/edge-stack/edge.py /usr/local/lib/edge-stack/manager/*.py; \
-    xray version; caddy version; hysteria version; ssserver --version
+    xray version; caddy version; hysteria version; ssserver --version; sing-box version
 
 VOLUME ["/data"]
 WORKDIR /data

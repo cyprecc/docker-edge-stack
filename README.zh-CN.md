@@ -5,10 +5,10 @@
 - [English documentation](README.md)
 - [Docker Hub 发布和 VPS 一键安装](docs/docker-deploy.zh-CN.md)
 - [1 核 1 GiB：免 Docker 安装](docs/native-deploy.zh-CN.md)
-- [2.1 首次登录、节点向导与升级](docs/upgrade-2.1.zh-CN.md)
+- [2.2 手机后台、完整协议目录和升级](docs/upgrade-2.2.zh-CN.md)
 - [EdgeStack 2.0 完整方案：后台页面、部署、协议、导入与验收](docs/edgestack-2.0.zh-CN.md)
 
-**同一个私有后台支持 7 个入站模板**：VLESS REALITY、Shadowsocks 2022、Hysteria2，以及 Trojan TLS、VLESS TLS/WS、VMess TLS/WS、传统 Shadowsocks AEAD。已具备入站启停、端口预检、独立设备凭据、按协议导入、撤销和回滚。旧节点和订阅保留。分设备 HTTPS 订阅、流量/配额和多服务器管理尚未接入。
+**同一个私有后台支持 10 个入站模板**：VLESS REALITY、Trojan TLS、VLESS TLS/WS、VMess TLS/WS、VLESS TLS/XHTTP、Shadowsocks 2022、Shadowsocks AEAD、Hysteria2、AnyTLS 和 TUIC v5。已具备入站启停、端口预检、独立设备凭据、按协议导入、撤销和回滚。旧节点和订阅保留。分设备 HTTPS 订阅、流量/配额和多服务器管理尚未接入。
 
 ## 一键部署
 
@@ -63,7 +63,7 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
 sudo docker compose exec edge-stack edge credentials
 ```
 
-若源码部署需要启用全部模板，先启用三个基础服务（已有部署先备份；脚本沿用 `.env` 中的地址和配置）：
+看不到某个模板时，在「入站 → 全部 10 种协议」看需要启用的内核。已安装的 Docker 或原生部署请用 [2.2 升级命令](docs/upgrade-2.2.zh-CN.md#已安装任选对应方式)。Compose 新装需要全部协议时：
 
 ```bash
 sudo ./deploy.sh --non-interactive --panel-access private --protocols all
@@ -76,7 +76,8 @@ sudo ./deploy.sh --non-interactive --panel-access private --protocols all
 | VLESS REALITY | 链接、二维码、Base64 文本、Mihomo Provider YAML。当前 Xray 版本要求 REALITY 客户端支持混合密钥交换；以当前 Xray 或已实测的 Mihomo 版本为准。 |
 | Shadowsocks 2022 | 链接、二维码、Mihomo Provider YAML、shadowsocks-rust 客户端 JSON；客户端需支持 SS2022 多用户双密钥。 |
 | Hysteria2 | 优先用官方客户端配置（证书和配置放在同一目录）或 Mihomo Provider YAML，两者都校验证书 SHA-256 固定值。链接和二维码仅用于确认支持固定值的客户端。若证书更换，重新导入。 |
-| Trojan TLS、VLESS TLS/WS、VMess TLS/WS | 随 `vless` 启用。自签证书时导入带证书固定值的 Mihomo Provider 或 Xray JSON；放入与节点地址匹配的受信证书后支持通用链接、二维码。 |
+| Trojan TLS、VLESS TLS/WS、VMess TLS/WS、VLESS TLS/XHTTP | 随 `vless` 启用。默认导出带证书固定值的 Mihomo Provider 或 Xray JSON；XHTTP 使用 HTTP/2 `stream-up`。受信证书可启用链接和二维码。 |
+| AnyTLS、TUIC v5 | 随 `singbox` 启用；添加有效设备后才启动共享进程。自签证书用 sing-box 1.13+ JSON 或支持对应协议的 Mihomo Provider。 |
 | Shadowsocks AEAD | 随 `ss2022` 启用。面向旧客户端的 `chacha20-ietf-poly1305` 模板；每个监听端口只能有一个有效设备，需同端口多设备请选择 SS2022。 |
 
 应用时只变更受影响的代理进程：VLESS 或 SS2022 的同协议连接可能短暂重连；Hysteria2 只重启所改的托管入站。**其他设备不需要换配置。**「版本」回滚不会恢复已撤销凭据，托管设备也不会自动加入原有公开订阅。

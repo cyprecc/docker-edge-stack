@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 import edge
-from manager import store
+from manager import singbox, store
 
 SUPERVISOR_CONFIG = edge.RUN_DIR / "edge-supervisord.conf"
 MANAGED_SUPERVISOR = edge.RUN_DIR / "edge-managed.conf"
@@ -47,13 +47,16 @@ def render(runtime: dict, state: dict, revoked: set[str], data: Path) -> dict[st
                 auth = {"type": "userpass", "userpass": {user["id"]: user["credential"] for user in users}}
                 config = edge.hysteria_config(runtime, data=data, port=inbound["port"], auth=auth)
                 files[name] = (data / "hysteria" / f"{name}.yaml", config)
+    if entries := list(singbox.active_inbounds(runtime, state, revoked)):
+        files["sing-box"] = (data / "sing-box/config.json", singbox.server_config(runtime, entries))
     return files
 
 
 def supervisor_programs(files: dict[str, tuple[Path, str]]) -> str:
     # All names and paths are derived from internal identifiers, not form input.
-    return "".join(f"""[program:{name}]
-command={edge.BIN_DIR}/hysteria server -c {path} --disable-update-check
+    def program(name, command):
+        return f"""[program:{name}]
+command={edge.BIN_DIR}/{command}
 directory={edge.DATA}
 autostart=true
 autorestart=true
@@ -67,7 +70,12 @@ stdout_logfile={edge.DATA}/logs/{name}.log
 stdout_logfile_maxbytes=5MB
 stdout_logfile_backups=1
 
-""" for name, (path, _) in sorted(files.items()) if HY2_PROGRAM.fullmatch(name))
+"""
+    programs = [program(name, f"hysteria server -c {path} --disable-update-check")
+                for name, (path, _) in sorted(files.items()) if HY2_PROGRAM.fullmatch(name)]
+    if "sing-box" in files:
+        programs.append(program("sing-box", f"sing-box run -c {files['sing-box'][0]}"))
+    return "".join(programs)
 
 
 def program_sockets(runtime: dict, state: dict, revoked: set[str]) -> dict[str, set[tuple[str, int]]]:
@@ -89,4 +97,6 @@ def program_sockets(runtime: dict, state: dict, revoked: set[str]) -> dict[str, 
         for item in store.managed_inbounds(runtime, state, "hysteria2"):
             if store.permitted_devices(state, item["id"], revoked):
                 result[name_for_hysteria(item)] = {("udp", item["port"])}
+    for item, _ in singbox.active_inbounds(runtime, state, revoked):
+        result.setdefault("sing-box", set()).update(store.sockets(store.protocol(item), item["port"]))
     return result

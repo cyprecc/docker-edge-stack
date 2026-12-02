@@ -163,7 +163,7 @@ class Manager:
                 path, content = candidate[name]
                 edge.atomic_write(path, content, 0o600)
 
-        # Update the include only when a Hysteria listener is added/removed.
+        # Update the include only when a managed daemon is added or removed.
         before_programs = configs.supervisor_programs(previous)
         after_programs = configs.supervisor_programs(candidate)
         if before_programs != after_programs:
@@ -224,7 +224,7 @@ def diff(before: dict, after: dict) -> list[str]:
 
 
 def impact(changed: list[str]) -> str:
-    names = {"xray": "Xray（VLESS / Trojan / VMess）", "shadowsocks": "Shadowsocks", "hysteria": "Hysteria2"}
+    names = {"xray": "Xray（VLESS / Trojan / VMess）", "shadowsocks": "Shadowsocks", "hysteria": "Hysteria2", "sing-box": "sing-box（AnyTLS / TUIC）"}
     affected = list(dict.fromkeys(names.get(name, "Hysteria2 入站") for name in changed))
     if not affected:
         return "这次只保存管理配置，不重启代理。"
@@ -232,12 +232,14 @@ def impact(changed: list[str]) -> str:
 
 
 def validate(files: dict, changed: list[str]) -> None:
-    if "xray" not in changed:
-        return
-    path, content = files["xray"]
-    candidate = path.with_name(".manager-candidate.json")
-    edge.atomic_write(candidate, content, 0o600)
-    try:
-        command(["xray", "run", "-test", "-config", str(candidate)], "Xray 未通过配置校验，现有配置未更改。")
-    finally:
-        candidate.unlink(missing_ok=True)
+    validators = {"xray": ["xray", "run", "-test", "-config"], "sing-box": ["sing-box", "check", "-c"]}
+    for name, args in validators.items():
+        if name not in changed or name not in files:
+            continue
+        path, content = files[name]
+        candidate = path.with_name(".manager-candidate.json")
+        edge.atomic_write(candidate, content, 0o600)
+        try:
+            command([*args, str(candidate)], f"{name} 未通过配置校验，现有配置未更改。")
+        finally:
+            candidate.unlink(missing_ok=True)

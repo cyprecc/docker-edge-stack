@@ -44,7 +44,7 @@ Public entry:
   --panel-port PORT        Private panel port (default 2087/TCP)
   --subscription-port PORT Separate public HTTPS subscription; requires --domain
                            and a private panel. Set 0 to disable it.
-  --protocols LIST         vless,ss2022,hysteria2 (comma-separated), or all
+  --protocols LIST         vless,ss2022,hysteria2,singbox (comma-separated), or all
                            (default for new installs: vless)
   --email EMAIL            ACME email (only used with a public TLS endpoint)
   --vless-port PORT        VLESS REALITY TCP port (default 443)
@@ -344,7 +344,7 @@ resolve_protocols() {
 if [[ $OPT_PROTOCOLS_SET -eq 1 && -z "$OPT_PROTOCOLS" ]]; then die "--protocols needs a non-empty selection"; fi
 PROTOCOLS="$(resolve_protocols "${OPT_PROTOCOLS:-${EDGE_PROTOCOLS:-}}")"
 if [[ $INTERACTIVE -eq 1 && $ASK_CONFIG -eq 1 && $OPT_PROTOCOLS_SET -eq 0 ]]; then
-  printf 'Protocols (vless,ss2022,hysteria2 or all) [%s]: ' "$PROTOCOLS"
+  printf 'Protocols (vless,ss2022,hysteria2,singbox or all) [%s]: ' "$PROTOCOLS"
   read -r answer
   if [[ -n "$answer" ]]; then PROTOCOLS="$(resolve_protocols "$answer")"; fi
 fi
@@ -438,7 +438,6 @@ if [[ -n "$CADDY_HTTP_PORT" || $OPT_CADDY_PORT_SET -eq 1 ]]; then
 fi
 
 if [[ -n "$PANEL_PASSWORD" ]]; then
-  (( ${#PANEL_PASSWORD} >= 8 )) || die "panel password must be at least 8 characters"
   [[ "$PANEL_PASSWORD" != *$'\n'* && "$PANEL_PASSWORD" != *$'\r'* ]] || die "panel password must not contain newlines"
 fi
 

@@ -20,11 +20,17 @@ PROTOCOLS = {
     "hysteria2": ("Hysteria2", ("udp",)),
     "trojan": ("Trojan TLS", ("tcp",)),
     "vless-ws": ("VLESS TLS / WebSocket", ("tcp",)),
+    "vless-xhttp": ("VLESS TLS / XHTTP", ("tcp",)),
     "vmess-ws": ("VMess TLS / WebSocket", ("tcp",)),
     "ss-aead": ("Shadowsocks AEAD", ("tcp", "udp")),
+    "anytls": ("AnyTLS", ("tcp",)),
+    "tuic": ("TUIC v5", ("udp",)),
 }
-TLS_PROTOCOLS = ("trojan", "vless-ws", "vmess-ws")
+TLS_PROTOCOLS = ("trojan", "vless-ws", "vmess-ws", "vless-xhttp")
 WS_PROTOCOLS = ("vless-ws", "vmess-ws")
+PATH_PROTOCOLS = (*WS_PROTOCOLS, "vless-xhttp")
+SING_PROTOCOLS = ("anytls", "tuic")
+DEPLOYMENT_PORTS = {"vless": "vless_port", "ss2022": "ss_port", "hysteria2": "hy2_port"}
 AEAD_METHOD = "chacha20-ietf-poly1305"
 MAX_INBOUNDS = 16
 MAX_DEVICES = 256
@@ -152,11 +158,21 @@ def available_protocols(runtime: dict) -> tuple[str, ...]:
         enabled += TLS_PROTOCOLS
     if "ss2022" in enabled:
         enabled += ("ss-aead",)
+    if "singbox" in enabled:
+        enabled += SING_PROTOCOLS
     return tuple(kind for kind in PROTOCOLS if kind in enabled)
 
 
+def requires(kind: str) -> str:
+    if kind in TLS_PROTOCOLS:
+        return "vless"
+    if kind in SING_PROTOCOLS:
+        return "singbox"
+    return "ss2022" if kind == "ss-aead" else kind
+
+
 def wire_protocol(kind: str) -> str:
-    return kind.removesuffix("-ws")
+    return kind.removesuffix("-ws").removesuffix("-xhttp")
 
 
 def inbound_active(runtime: dict, item: dict) -> bool:
@@ -189,11 +205,11 @@ def add_inbound(state: dict, fields: dict, runtime: dict) -> dict:
         item["short_id"] = secrets.token_hex(8)
     elif kind == "ss2022":
         item["server_key"] = key2022()
-    elif kind in WS_PROTOCOLS:
+    elif kind in PATH_PROTOCOLS:
         path = fields.get("path", "").strip()
         if path and not re.fullmatch(r"/[A-Za-z0-9_/-]{1,95}", path):
-            raise Error("WebSocket 路径须以 / 开头，只含字母、数字、下划线、连字符和斜线。")
-        item["path"] = path or "/ws/" + item["id"]
+            raise Error("传输路径须以 / 开头，只含字母、数字、下划线、连字符和斜线。")
+        item["path"] = path or ("/http/" if kind == "vless-xhttp" else "/ws/") + item["id"]
     state["inbounds"].append(item)
     return item
 
@@ -209,7 +225,7 @@ def add_device(state: dict, fields: dict, runtime: dict, revoked: set[str]) -> d
     kind = protocol(inbound)
     if kind == "ss-aead" and permitted_devices(state, parent, revoked):
         raise Error("传统 Shadowsocks 每个端口只支持一个设备。请另建入站或选择 Shadowsocks 2022。", 409)
-    if kind == "vless" or kind in WS_PROTOCOLS:
+    if kind == "vless" or kind in PATH_PROTOCOLS:
         credential = str(uuid.uuid4())
     elif kind == "ss2022":
         credential = key2022()
@@ -217,6 +233,8 @@ def add_device(state: dict, fields: dict, runtime: dict, revoked: set[str]) -> d
         credential = secrets.token_hex(24)
     item = {"id": uuid.uuid4().hex, "inbound": parent, "name": name, "credential": credential,
             "protocol": kind}
+    if kind == "tuic":
+        item["uuid"] = str(uuid.uuid4())
     state["devices"].append(item)
     return item
 
@@ -242,6 +260,11 @@ def managed_inbounds(runtime: dict, state: dict, kind: str) -> list[dict]:
     return [item for item in state["inbounds"] if protocol(item) == kind and inbound_active(runtime, item)]
 
 
+def deployment_sockets(runtime: dict, kind: str) -> set[tuple[str, int]]:
+    field = DEPLOYMENT_PORTS.get(kind)
+    return sockets(kind, runtime[field]) if field else set()
+
+
 def reserved_sockets(runtime: dict) -> set[tuple[str, int]]:
     ports = {("tcp", runtime["panel_port"])}
     for name in ("subscription_port", "caddy_http_port"):
@@ -250,9 +273,8 @@ def reserved_sockets(runtime: dict) -> set[tuple[str, int]]:
     # Nginx accepts public HTTP-01 on 80 even when Caddy is on 8080.
     if runtime.get("acme_enabled"):
         ports.add(("tcp", 80))
-    for kind, field in (("vless", "vless_port"), ("ss2022", "ss_port"), ("hysteria2", "hy2_port")):
-        if kind in runtime["protocols"]:
-            ports.update(sockets(kind, runtime[field]))
+    for kind in runtime["protocols"]:
+        ports.update(deployment_sockets(runtime, kind))
     return ports
 
 

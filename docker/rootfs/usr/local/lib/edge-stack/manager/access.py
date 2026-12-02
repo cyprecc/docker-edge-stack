@@ -7,7 +7,7 @@ from html import escape
 from http.cookies import SimpleCookie, CookieError
 
 from manager import store
-from manager.auth import TTL, TOKEN, USER
+from manager.auth import TTL, TOKEN, USER, valid_password
 
 PREFIX = "/manage/"
 
@@ -46,11 +46,13 @@ class Access:
     def account_page(self, setup: bool, message: str = "", status: int = 200):
         action = "setup" if setup else "login"
         title = "设置管理员账号" if setup else "登录控制台"
-        code = ('<label>一次性认领码<input name="code" required maxlength="32" autocomplete="off" spellcheck="false"></label>'
+        code = ('<label>一次性认领码<input name="code" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'
                 '<p class="muted">请用 VPS 上的 credentials 命令领取认领码。不要把认领码分享给别人。</p>' if setup else "")
-        password = '<label>密码<input type="password" name="password" required maxlength="128" autocomplete="{}" {}></label>'.format(
-            "new-password" if setup else "current-password", 'minlength="12"' if setup else "")
-        confirmation = '<label>确认密码<input type="password" name="confirm" minlength="12" maxlength="128" required autocomplete="new-password"></label>' if setup else ""
+        password = ('<label>密码<input type="password" name="password" required autocomplete="{}" '
+                    'autocapitalize="none" spellcheck="false" data-password></label>').format(
+            "new-password" if setup else "current-password")
+        confirmation = ('<label>确认密码<input type="password" name="confirm" required autocomplete="new-password" '
+                        'autocapitalize="none" spellcheck="false" data-password></label>' if setup else "")
         notice = f'<p class="notice" role="alert">{escape(message)}</p>' if message else ""
         self.page(title, "", f'''<section class="box access-card">
             <div class="access-mark" aria-hidden="true">E</div>
@@ -58,7 +60,8 @@ class Access:
             <form action="{PREFIX}{action}" method="post" class="access-form">
               <input type="hidden" name="token" value="{self.csrf(action)}">{code}
               <label>账号<input name="username" maxlength="64" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
-              {password}{confirmation}<button type="submit">{"设置并进入后台" if setup else "登录"}</button>
+              {password}{confirmation}<label class="check"><input data-show-passwords type="checkbox"> 显示密码</label>
+              <button type="submit">{"设置并进入后台" if setup else "登录"}</button>
             </form><p class="muted">此浏览器登录状态保留 7 天，主动退出会立即失效。</p></section>''', status, guest=True)
 
     def account_submit(self, path: str):
@@ -76,9 +79,8 @@ class Access:
         if failures >= 8 or (len(attempts) >= 512 and peer not in attempts):
             return self.account_page(setup, "尝试次数过多，请稍后再试。", 429)
         user, password = form.get("username", "").strip(), form.get("password", "")
-        if setup and (not USER.fullmatch(user) or not 12 <= len(password) <= 128
-                      or len(password.encode()) > 256 or password != form.get("confirm")):
-            return self.account_page(True, "账号支持字母、数字和 . _ @ -；请填写两次相同的 12 位以上密码。", 400)
+        if setup and (not USER.fullmatch(user) or not valid_password(password) or password != form.get("confirm")):
+            return self.account_page(True, "账号支持字母、数字和 . _ @ -；请填写两次相同的非空密码（最多 256 字节）。", 400)
         result = self.server.auth.claim(form.get("code", "").strip(), user, password) if setup else self.server.auth.login(user, password)
         if not result:
             attempts[peer] = (deadline, failures + 1)

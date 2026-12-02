@@ -68,6 +68,7 @@ jobs:
           docker run --rm --entrypoint /usr/local/bin/caddy edge-stack:ci version
           docker run --rm --entrypoint /usr/local/bin/hysteria edge-stack:ci version
           docker run --rm --entrypoint /usr/local/bin/ssserver edge-stack:ci --version
+          docker run --rm --entrypoint /usr/local/bin/sing-box edge-stack:ci version
 
       - name: Render and validate IP-mode config
         run: |
@@ -141,3 +142,4 @@ jobs:
           timeout 60 bash -c 'until docker exec edge-ci edge-healthcheck; do sleep 2; done'
           docker exec edge-ci pgrep -x ssserver
           docker exec edge-ci pgrep -x hysteria
+          docker exec edge-ci bash -c '! pgrep -x sing-box'

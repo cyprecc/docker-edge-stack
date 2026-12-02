@@ -20,6 +20,10 @@ def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def valid_password(password: str) -> bool:
+    return 0 < len(password.encode()) <= 256
+
+
 def password_hash(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000).hex()
 
@@ -78,7 +82,7 @@ class Auth:
         return token
 
     def claim(self, code: str, username: str, password: str) -> str:
-        if not USER.fullmatch(username) or not 12 <= len(password) or len(password.encode()) > 256:
+        if not USER.fullmatch(username) or not valid_password(password):
             return ""
         if not re.fullmatch(r"[0-9a-f]{32}", code):
             return ""
@@ -93,7 +97,7 @@ class Auth:
             return self.issue(db)
 
     def login(self, username: str, password: str) -> str:
-        if not USER.fullmatch(username) or not password or len(password.encode()) > 256:
+        if not USER.fullmatch(username) or not valid_password(password):
             return ""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")

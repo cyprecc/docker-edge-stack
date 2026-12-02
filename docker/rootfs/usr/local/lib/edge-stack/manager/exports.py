@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from manager import store
+from manager import singbox, store
 
 FORMATS = {
     "link": ("edgestack-node.txt", "下载节点链接"),
@@ -16,6 +16,7 @@ FORMATS = {
     "cert": ("edgestack-hysteria.crt", "Hysteria2 服务端证书"),
     "sslocal": ("edgestack-shadowsocks.json", "shadowsocks-rust 客户端配置"),
     "xray": ("edgestack-xray.json", "Xray 官方客户端配置"),
+    "singbox": ("edgestack-sing-box.json", "sing-box 官方客户端配置"),
 }
 
 
@@ -40,7 +41,7 @@ def ss_method(runtime: dict, kind: str) -> str:
 
 def shareable(runtime: dict, inbound: dict) -> bool:
     # Generic importers do not consistently preserve Xray's TLS pin fields.
-    return store.protocol(inbound) not in store.TLS_PROTOCOLS or not runtime["node_tls_pin"]
+    return store.protocol(inbound) not in (*store.TLS_PROTOCOLS, *store.SING_PROTOCOLS) or not runtime["node_tls_pin"]
 
 
 def node_uri(runtime: dict, inbound: dict, device: dict) -> str:
@@ -50,14 +51,24 @@ def node_uri(runtime: dict, inbound: dict, device: dict) -> str:
     label = f"{inbound['name']}-{device['name']}"
     name = quote(label, safe="")
     addr = endpoint(runtime, inbound)
+    if protocol in store.SING_PROTOCOLS:
+        params = {"sni": runtime["node_host"]}
+        credential = quote(device["credential"], safe="")
+        if protocol == "tuic":
+            params.update(alpn="h3", congestion_control="cubic")
+            credential = f"{device['uuid']}:{credential}"
+        return f"{protocol}://{credential}@{addr}?{urlencode(params)}#{name}"
     if protocol in store.TLS_PROTOCOLS:
         host = runtime["node_host"]
         if protocol == "trojan":
             return f"trojan://{quote(device['credential'], safe='')}@{addr}?{urlencode({'security': 'tls', 'sni': host, 'type': 'tcp'})}#{name}"
-        if protocol == "vless-ws":
-            params = urlencode({"encryption": "none", "security": "tls", "sni": host, "type": "ws",
-                                 "host": host, "path": inbound["path"]})
-            return f"vless://{device['credential']}@{addr}?{params}#{name}"
+        if protocol in ("vless-ws", "vless-xhttp"):
+            network = "xhttp" if protocol == "vless-xhttp" else "ws"
+            params = {"encryption": "none", "security": "tls", "sni": host, "type": network,
+                      "host": host, "path": inbound["path"]}
+            if network == "xhttp":
+                params.update(mode="stream-up", alpn="h2")
+            return f"vless://{device['credential']}@{addr}?{urlencode(params)}#{name}"
         spec = {"v": "2", "ps": label, "add": host, "port": str(inbound["port"]), "id": device["credential"],
                 "aid": "0", "scy": "auto", "net": "ws", "type": "none", "host": host, "path": inbound["path"],
                 "tls": "tls", "sni": host}
@@ -87,6 +98,15 @@ def provider_node(runtime: dict, inbound: dict, device: dict) -> dict:
     node = {"name": f"{inbound['name']}-{device['name']}", "server": runtime["node_host"], "port": inbound["port"]}
     if protocol in ("ss2022", "ss-aead"):
         return node | {"type": "ss", "cipher": ss_method(runtime, protocol), "password": password(inbound, device), "udp": True}
+    if protocol in store.SING_PROTOCOLS:
+        node |= {"type": protocol, "password": device["credential"], "sni": runtime["node_host"],
+                 "skip-cert-verify": False, "udp": True}
+        if runtime["node_tls_pin"]:
+            node["fingerprint"] = runtime["node_tls_pin"]
+        if protocol == "tuic":
+            node |= {"uuid": device["uuid"], "alpn": ["h3"], "reduce-rtt": False,
+                     "congestion-controller": "cubic", "udp-relay-mode": "native"}
+        return node
     if protocol in store.TLS_PROTOCOLS:
         wire = store.wire_protocol(protocol)
         node.update({"type": wire, "udp": True, "skip-cert-verify": False})
@@ -94,8 +114,12 @@ def provider_node(runtime: dict, inbound: dict, device: dict) -> dict:
             node["fingerprint"] = runtime["node_tls_pin"]
         if wire == "trojan":
             return node | {"password": device["credential"], "sni": runtime["node_host"]}
-        node.update({"uuid": device["credential"], "tls": True, "servername": runtime["node_host"], "network": "ws",
-                     "ws-opts": {"path": inbound["path"], "headers": {"Host": runtime["node_host"]}}})
+        network = "xhttp" if protocol == "vless-xhttp" else "ws"
+        node.update({"uuid": device["credential"], "tls": True, "servername": runtime["node_host"], "network": network})
+        if network == "xhttp":
+            node.update({"alpn": ["h2"], "xhttp-opts": {"path": inbound["path"], "mode": "stream-up"}})
+        else:
+            node["ws-opts"] = {"path": inbound["path"], "headers": {"Host": runtime["node_host"]}}
         if wire == "vmess":
             node.update({"alterId": 0, "cipher": "auto"})
         return node
@@ -115,6 +139,9 @@ def available(runtime: dict, inbound: dict) -> tuple[str, ...]:
         return ("link", "base64", "mihomo", "sslocal")
     if protocol == "hysteria2":
         return ("link", "mihomo", "hysteria", "cert")
+    if protocol in store.SING_PROTOCOLS:
+        downloads = ("singbox", "mihomo")
+        return ("link", *downloads) if shareable(runtime, inbound) else downloads
     if protocol in store.TLS_PROTOCOLS:
         downloads = ("mihomo", "xray")
         return ("link", *downloads) if shareable(runtime, inbound) else downloads
@@ -133,7 +160,11 @@ def xray_client(runtime: dict, inbound: dict, device: dict) -> dict:
     else:
         user = {"id": credential, **({"encryption": "none"} if protocol == "vless" else {"security": "auto"})}
         settings = {"vnext": [{"address": host, "port": port, "users": [user]}]}
-        stream |= {"network": "ws", "wsSettings": {"path": inbound["path"], "host": host}}
+        if store.protocol(inbound) == "vless-xhttp":
+            tls["alpn"] = ["h2"]
+            stream |= {"network": "xhttp", "xhttpSettings": {"path": inbound["path"], "mode": "stream-up"}}
+        else:
+            stream |= {"network": "ws", "wsSettings": {"path": inbound["path"], "host": host}}
     return {"log": {"loglevel": "warning"},
             "inbounds": [{"listen": "127.0.0.1", "port": 1080, "protocol": "socks"}],
             "outbounds": [{"protocol": protocol, "settings": settings, "streamSettings": stream}]}
@@ -151,6 +182,8 @@ def export_data(runtime: dict, inbound: dict, device: dict, kind: str) -> str:
                            "local_address": "127.0.0.1", "local_port": 1080, "mode": "tcp_and_udp"}, indent=2) + "\n"
     if kind == "xray":
         return json.dumps(xray_client(runtime, inbound, device), indent=2) + "\n"
+    if kind == "singbox":
+        return json.dumps(singbox.client_config(runtime, inbound, device), indent=2) + "\n"
     if kind == "cert":
         return Path(runtime["cert_path"]).read_text(encoding="utf-8")
     if kind == "hysteria":

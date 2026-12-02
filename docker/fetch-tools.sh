@@ -2,23 +2,26 @@
 # Shared by the image build and native installer. No compilation or execution
 # of downloaded code. Write only the selected executables and runtime assets.
 set -eu
-out=${1:?usage: fetch-tools.sh OUTPUT_DIR [ARCH] [vless,ss2022,hysteria2|all]}
+out=${1:?usage: fetch-tools.sh OUTPUT_DIR [ARCH] [vless,ss2022,hysteria2,singbox|all]}
 arch=${2:-$(uname -m)}
 protocols=${3:-all}
 : "${XRAY_VERSION:=26.11.9}" "${HYSTERIA_VERSION:=2.14.0}" "${SHADOWSOCKS_VERSION:=1.25.0}" "${CADDY_VERSION:=2.11.9}"
+singbox_version=1.14.7
 case "$arch" in
   amd64|x86_64)
     arch=amd64; xray_asset=Xray-linux-64.zip; ss_arch=x86_64-unknown-linux-musl
     xray_sha=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
     hy_sha=fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2
     ss_sha=8439bf43c324b0fc273e663d0b1f8926fd8f666cbd1e0fd59b35096f0e778e92
-    caddy_sha=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb ;;
+    caddy_sha=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
+    singbox_sha=eeefe94753321ecf679d5f12e5e7c287889304be50a7185b975a55a6e900fc39 ;;
   arm64|aarch64)
     arch=arm64; xray_asset=Xray-linux-arm64-v8a.zip; ss_arch=aarch64-unknown-linux-musl
     xray_sha=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
     hy_sha=e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab
     ss_sha=2c24915b56a05effdab5898848bacfbcb625bc277b18febafc7a3aa45f87f3b0
-    caddy_sha=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165 ;;
+    caddy_sha=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165
+    singbox_sha=bac1ea2997b5483704d851bc734a88bad97843c026f3458b6440b064ecc2594f ;;
   *) echo "unsupported architecture: $arch" >&2; exit 1 ;;
 esac
 has() {
@@ -49,6 +52,18 @@ fi
 if has hysteria2; then
   fetch "https://github.com/apernet/hysteria/releases/download/app/v${HYSTERIA_VERSION}/hysteria-linux-${arch}" "$hy_sha"
   install -m 0755 "$tmp/archive" "$out/bin/hysteria"
+fi
+if has singbox; then
+  # Static musl build also runs on Alpine; no glibc compatibility shim.
+  asset="sing-box-${singbox_version}-linux-${arch}-musl"
+  fetch "https://github.com/SagerNet/sing-box/releases/download/v${singbox_version}/${asset}.tar.gz" "$singbox_sha"
+  tar -xzf "$tmp/archive" -C "$tmp" "$asset/sing-box" "$asset/LICENSE"
+  install -m 0755 "$tmp/$asset/sing-box" "$out/bin/sing-box"
+  install -d "$out/share/sing-box"
+  install -m 0644 "$tmp/$asset/LICENSE" "$out/share/sing-box/"
+  printf 'sing-box v%s corresponding source and build files:\nhttps://github.com/SagerNet/sing-box/tree/v%s\nhttps://github.com/SagerNet/sing-box/archive/refs/tags/v%s.tar.gz\n' \
+    "$singbox_version" "$singbox_version" "$singbox_version" > "$out/share/sing-box/SOURCE"
+  rm -rf -- "$tmp/$asset"
 fi
 fetch "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${arch}.tar.gz" "$caddy_sha"
 tar -xzf "$tmp/archive" -C "$tmp" caddy

@@ -5,10 +5,10 @@ A single-host proxy stack for a Linux VPS. One Compose deployment runs **VLESS R
 - [中文说明](README.zh-CN.md)
 - [Docker Hub one-command deployment and publishing (Chinese)](docs/docker-deploy.zh-CN.md)
 - [Native installation for small VPSs (Chinese)](docs/native-deploy.zh-CN.md)
-- [2.1 onboarding, node wizard and upgrade commands (Chinese)](docs/upgrade-2.1.zh-CN.md)
+- [2.2 mobile console, protocol catalog and upgrade commands (Chinese)](docs/upgrade-2.2.zh-CN.md)
 - [EdgeStack 2.0 product and engineering plan (Chinese)](docs/edgestack-2.0.zh-CN.md)
 
-The private console supports seven templates: VLESS REALITY, Shadowsocks 2022, Hysteria2, Trojan TLS, VLESS TLS/WebSocket, VMess TLS/WebSocket, and traditional Shadowsocks AEAD. It manages inbounds, device credentials, client exports, revocation, and revision rollback. The original node links and subscriptions keep their existing workflow. Per-device HTTPS subscriptions, quotas, and multi-server management are not implemented.
+The private console supports ten templates: VLESS REALITY, Trojan TLS, VLESS TLS/WebSocket, VMess TLS/WebSocket, VLESS TLS/XHTTP, Shadowsocks 2022, Shadowsocks AEAD, Hysteria2, AnyTLS, and TUIC v5. It manages inbounds, device credentials, client exports, revocation, and revision rollback. The original node links and subscriptions keep their existing workflow. Per-device HTTPS subscriptions, quotas, and multi-server management are not implemented.
 
 ## Deploy on a Linux VPS
 
@@ -57,11 +57,11 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
 sudo docker compose exec edge-stack edge credentials
 ```
 
-To make all templates available, enable the three underlying services using `sudo ./deploy.sh --non-interactive --panel-access private --protocols all` (on an existing setup, back up first and keep the address in `.env`). Choose a protocol and port in **Inbounds**, add a device, and open that device’s **Import** page. Open new inbound ports manually. A managed inbound starts listening when its first device is added and stops after the last valid device is revoked. The deployment-managed VLESS inbound can also accept managed devices without opening a new port.
+Find the full catalog in **Inbounds**, including templates that need an additional core. Add cores to an existing one-click install with [`--upgrade --enable-protocols all`](docs/upgrade-2.2.zh-CN.md#已安装任选对应方式). For a new Compose install, use `sudo ./deploy.sh --non-interactive --protocols all`. Choose a protocol and port in **Inbounds**, add a device, and open that device’s **Import** page. Open new inbound ports manually. A managed inbound starts listening when its first device is added and stops after the last valid device is revoked. The deployment-managed VLESS inbound can also accept managed devices without opening a new port.
 
 The three original protocols offer links, QR codes and Mihomo provider YAML. SS2022 requires a client with multi-user identity-key support; a native shadowsocks-rust JSON config is available. Hysteria2 supports a native config and a separate server certificate (run the client from their directory). Both that config and the Mihomo provider pin the certificate. Only use a URI with clients that enforce the pin. Re-import after any certificate replacement. Apply restarts only the affected daemon(s), so clients may briefly reconnect without changing credentials. Rolling back a managed version does not reactivate revoked devices. Managed devices are not included in the existing public subscription.
 
-With `vless` enabled, the console also offers Trojan TLS and VLESS/VMess TLS WebSocket. They export pinned Mihomo and Xray configs by default. To enable standard link/QR import, install a certificate and key trusted by the client and matching the advertised node address at `/data/tls/fullchain.pem` and `/data/tls/privkey.pem`, then restart. With `ss2022` enabled, a traditional `chacha20-ietf-poly1305` Shadowsocks template supports one valid device per listener.
+With `vless` enabled, the console also offers Trojan TLS, VLESS/VMess TLS WebSocket, and VLESS TLS/XHTTP (HTTP/2 stream-up). With `singbox` enabled, AnyTLS and TUIC share an on-demand process and export sing-box JSON or Mihomo YAML. For self-signed TLS these defaults pin the certificate or its public key. To enable standard link/QR import, install a certificate and key trusted by the client and matching the advertised node address at `/data/tls/fullchain.pem` and `/data/tls/privkey.pem`, then restart. With `ss2022` enabled, a traditional `chacha20-ietf-poly1305` Shadowsocks template supports one valid device per listener.
 
 On the original export page (`/`):
 

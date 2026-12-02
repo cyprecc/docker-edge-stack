@@ -62,7 +62,7 @@ case "${1:-info}" in
     supervisorctl -c "$supervisor_config" status
     ;;
   logs)
-    for program in xray shadowsocks hysteria caddy manager; do
+    for program in xray shadowsocks hysteria sing-box caddy manager; do
       echo "--- ${program} ---"
       tail -n 100 "$data/logs/${program}.log" 2>/dev/null || true
     done

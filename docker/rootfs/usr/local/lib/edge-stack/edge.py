@@ -23,10 +23,11 @@ import subprocess
 import sys
 import time
 import uuid
+from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 DATA = Path(os.environ.get("EDGE_DATA_DIR", "/data")).resolve()
 # Docker keeps its original locations; native installs use dedicated package, state
 # and socket directories rather than writing to the host's /data or /run.
@@ -50,9 +51,9 @@ HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 TRUE_VALUES = {"1", "true", "yes", "on", "y"}
 PROTOCOL_SERVICES = {"vless": "xray", "ss2022": "shadowsocks", "hysteria2": "hysteria"}
-PROTOCOLS = tuple(PROTOCOL_SERVICES)
+PROTOCOLS = (*PROTOCOL_SERVICES, "singbox")
 # Client egress on the VPS host network. Xray Freedom already applies its
-# built-in private/reserved-IP policy; the two standalone daemons need ACLs.
+# built-in private/reserved-IP policy; the other proxy cores need ACLs.
 LOCAL_NETWORKS = (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
     "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
@@ -326,8 +327,8 @@ def ensure_secrets(protocols: list[str], *, legacy: bool = False) -> dict:
 
     if legacy:
         password = env("EDGE_PANEL_PASSWORD") or values.get("panel_password") or secrets.token_hex(12)
-        if len(password) < 8 or "\n" in password or "\r" in password:
-            raise ConfigError("legacy panel password must have at least 8 characters and no newlines")
+        if "\n" in password or "\r" in password:
+            raise ConfigError("legacy panel password must not contain newlines")
         values["panel_password"] = password
     else:
         values.pop("panel_password", None)
@@ -470,24 +471,61 @@ def panel_access() -> str:
     return value
 
 
-def enabled_protocols() -> list[str]:
-    value = env("EDGE_PROTOCOLS")
-    if value == "all":
+def parse_protocols(selected: str | list) -> list[str]:
+    if selected == "all":
         return list(PROTOCOLS)
-    runtime_file = DATA / "runtime.json"
-    if value:
-        selected = [part.strip() for part in value.split(",")]
-    elif runtime_file.exists():
-        selected = read_json(runtime_file).get("protocols", list(PROTOCOLS))
-    else:
-        selected = ["vless"]
+    if isinstance(selected, str):
+        selected = [part.strip() for part in selected.split(",")]
     if (
         not isinstance(selected, list) or not selected
         or any(name not in PROTOCOLS for name in selected)
         or len(set(selected)) != len(selected)
     ):
-        raise ConfigError("EDGE_PROTOCOLS must be a comma-separated selection of vless,ss2022,hysteria2, or all")
+        raise ConfigError("EDGE_PROTOCOLS must be a comma-separated selection of vless,ss2022,hysteria2,singbox, or all")
     return [name for name in PROTOCOLS if name in selected]
+
+
+def enabled_protocols() -> list[str]:
+    value = env("EDGE_PROTOCOLS")
+    if value:
+        return parse_protocols(value)
+    runtime = DATA / "runtime.json"
+    return parse_protocols(read_json(runtime).get("protocols", list(PROTOCOL_SERVICES))) if runtime.exists() else ["vless"]
+
+
+def upgrade_settings(additions: str) -> dict:
+    """Extend the running selection, allocating only new default listeners."""
+    from manager import configs, store
+    from manager.service import check_available, listeners
+
+    current = read_json(DATA / "runtime.json")
+    current["protocols"] = existing = parse_protocols(current.get("protocols", list(PROTOCOL_SERVICES)))
+    extra = [name for name in parse_protocols(additions) if name not in existing] if additions else []
+    candidate = current | {"protocols": parse_protocols(existing + extra)}
+    if extra:
+        state, revoked = store.existing_state(DATA / store.FILENAME)
+        available = store.available_protocols(candidate)
+        occupied = store.reserved_sockets(current) | listeners()
+        for item in state["inbounds"]:
+            if (kind := store.protocol(item)) in available:
+                occupied |= store.sockets(kind, item["port"])
+        for kind, field in store.DEPLOYMENT_PORTS.items():
+            if kind not in extra:
+                continue
+            preferred = candidate[field]
+            for port in chain((preferred,), range(max(1024, preferred + 1), 65536), range(1024, preferred)):
+                sockets = store.sockets(kind, port)
+                if not (sockets & occupied):
+                    occupied |= sockets
+                    candidate[field] = port
+                    if port != preferred:
+                        print(f"{kind}: selected {port} because {preferred} is already in use", file=sys.stderr)
+                    break
+            else:
+                raise ConfigError(f"no free port for {kind}")
+        store.validate_ports(candidate, state)
+        check_available(configs.program_sockets(current, state, revoked), configs.program_sockets(candidate, state, revoked))
+    return candidate
 
 
 def resolve_settings(protocols: list[str] | None = None) -> dict:
@@ -691,6 +729,10 @@ def configure_node_tls(c: dict, data: Path) -> None:
         cert, key = ensure_cert(c["domain"], c["public_ip"], "", data, name="node")
         c["node_tls_pin"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
     c["node_tls_cert"], c["node_tls_key"] = str(cert), str(key)
+    if "singbox" in c["protocols"] and c["node_tls_pin"]:
+        public = run(["openssl", "x509", "-in", str(cert), "-noout", "-pubkey"]).stdout
+        body = "".join(line for line in public.splitlines() if not line.startswith("-----"))
+        c["node_tls_spki"] = base64.b64encode(hashlib.sha256(base64.b64decode(body)).digest()).decode()
 
 
 def install_preflight() -> None:
@@ -763,6 +805,11 @@ def bind_domain(raw: str) -> None:
 
     state, revoked = store.existing_state(DATA / store.FILENAME)
     daemons = ["caddy"]
+    if "singbox" in c["protocols"] and any(
+        store.inbound_active(c, item) and store.protocol(item) in store.SING_PROTOCOLS
+        and store.permitted_devices(state, item["id"], revoked) for item in state["inbounds"]
+    ):
+        daemons.append("sing-box")
     if "hysteria2" in c["protocols"]:
         daemons.append("hysteria")
     for item in state["inbounds"]:
@@ -863,6 +910,10 @@ def tls_inbound(c: dict, item: dict, devices: list[dict]) -> dict:
     if kind in store.WS_PROTOCOLS:
         stream["network"] = "ws"
         stream["wsSettings"] = {"path": item["path"]}
+    elif kind == "vless-xhttp":
+        stream["network"] = "xhttp"
+        stream["tlsSettings"]["alpn"] = ["h2"]
+        stream["xhttpSettings"] = {"path": item["path"], "mode": "stream-up"}
     return {"tag": "managed-" + item["id"], "listen": "0.0.0.0", "port": item["port"],
             "protocol": protocol, "settings": settings, "streamSettings": stream}
 
@@ -1106,7 +1157,7 @@ def node_uri(c: dict, protocol: str) -> str:
 
 def protocols_for(c: dict) -> list[str]:
     # edge rebuild also accepts pre-2.0 runtime files.
-    return c.get("protocols", list(PROTOCOLS))
+    return [name for name in c.get("protocols", PROTOCOL_SERVICES) if name in PROTOCOL_SERVICES]
 
 
 def node_uris(c: dict) -> tuple[str, ...]:
@@ -1115,6 +1166,8 @@ def node_uris(c: dict) -> tuple[str, ...]:
 
 def clash_yaml(c: dict) -> str:
     protocols = protocols_for(c)
+    if not protocols:
+        return "proxies: []\n"
     # JSON is valid YAML and avoids implicitly typed keys/values. Keep the
     # legacy full-profile format; a node-only provider is a separate export.
     def q(value: str) -> str:
@@ -1387,6 +1440,7 @@ def bootstrap() -> None:
         "xray",
         "shadowsocks",
         "hysteria",
+        "sing-box",
         "caddy",
         "caddy/storage",
         "certs",
@@ -1420,7 +1474,7 @@ def bootstrap() -> None:
     store.validate_ports(c, state)
     # A public panel serves HTTPS for any SNI, so it always needs the
     # self-signed node certificate even without VLESS listeners.
-    if c["panel_access"] == "public" or (
+    if c["panel_access"] == "public" or "singbox" in protocols or (
         "vless" in protocols and (management_enabled(c) or any(
             store.protocol(item) in store.TLS_PROTOCOLS for item in state["inbounds"]
         ))
@@ -1433,13 +1487,16 @@ def bootstrap() -> None:
         c["hy2_cert_pin"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
     if "ss2022" in protocols:
         atomic_write(DATA / SS_EGRESS_ACL, "[outbound_block_list]\n" + "\n".join(LOCAL_NETWORKS) + "\n", 0o600)
-    for path, content in configs.render(c, state, revoked, DATA).values():
+    files = configs.render(c, state, revoked, DATA)
+    for path, content in files.values():
         atomic_write(path, content, 0o600)
     atomic_write(DATA / "caddy" / "Caddyfile", caddy_config(c, password_hash), 0o600)
     run(["caddy", "fmt", "--overwrite", str(DATA / "caddy" / "Caddyfile")])
     atomic_write(DATA / "runtime.env", runtime_env(c), 0o600)
 
     validate_configs(c)
+    if "sing-box" in files:
+        run(["sing-box", "check", "-c", str(files["sing-box"][0])])
     render_panel(c)
     firewall.publish(DATA, c, state, revoked)
 
@@ -1503,6 +1560,8 @@ def print_info() -> None:
         port = runtime["panel_port"]
         print(f"tunnel:   ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} USER@{runtime['public_ip']}")
     print("account:  run edge credentials for the setup code or existing username")
+    if "singbox" in runtime.get("protocols", []):
+        print("sing-box: AnyTLS and TUIC listeners start only when a managed device is added")
     print("sub:      " + ("public (see edge credentials)" if runtime.get("public_subscription", True)
                             else "private downloads only"))
     for protocol in protocols_for(runtime):
@@ -1528,6 +1587,11 @@ def main(argv: list[str]) -> int:
             print(panel_access())
         elif command == "protocols":
             print(",".join(enabled_protocols()))
+        elif command == "upgrade-settings":
+            c = upgrade_settings(argv[2] if len(argv) > 2 else "")
+            print("EDGE_PROTOCOLS=" + ",".join(c["protocols"]))
+            for key in ("vless_port", "ss_port", "hy2_port"):
+                print(f"EDGE_{key.upper()}={c[key]}")
         elif command == "managed-ports":
             from manager import store
 
@@ -1556,7 +1620,7 @@ def main(argv: list[str]) -> int:
         elif command in {"links", "sub"}:
             print((DATA / "links" / ("all.txt" if command == "links" else "sub.txt")).read_text(), end="")
         else:
-            print("usage: edge.py {bootstrap|prepare|install-preflight|detect-ip|bind-domain|panel|panel-access|protocols|managed-ports|supervisor-config|credentials|reset-login|info|links|sub}", file=sys.stderr)
+            print("usage: edge.py {bootstrap|prepare|install-preflight|detect-ip|bind-domain|panel|panel-access|protocols|upgrade-settings|managed-ports|supervisor-config|credentials|reset-login|info|links|sub}", file=sys.stderr)
             return 2
     except ConfigError as exc:
         print(f"[edge-stack] ERROR: {exc}", file=sys.stderr, flush=True)
