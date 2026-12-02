@@ -25,7 +25,7 @@ keep the console on loopback; access it through an SSH tunnel.
   --hy2-port PORT         initial Hysteria2 UDP port (default: 443)
   --dir ABSOLUTE_PATH      host data directory (default: /opt/edge-stack)
   --name NAME             container name (default: edge-stack)
-  --image IMAGE           deployment image (default: holliscc/edge-stack:2.1.0)
+  --image IMAGE           deployment image (default: holliscc/edge-stack:2.1.1)
   --upgrade               replace the managed container, keeping deployment settings and data
   --firewall              enable the optional host helper (requires Python 3 and ss)
 
@@ -38,7 +38,7 @@ EOF
 die() { printf 'edge-install: %s\n' "$*" >&2; exit 1; }
 install_dir=/opt/edge-stack
 name=edge-stack
-image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.1.0}"
+image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.1.1}"
 # Empty overrides let the runtime select fresh defaults or reuse installed policy.
 protocols= panel= access=
 ip= domain= vless= ss= hy2= panel_allow=

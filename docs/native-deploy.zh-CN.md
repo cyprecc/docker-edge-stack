@@ -6,7 +6,7 @@
 
 ## GitHub 一键新装
 
-支持 Linux `amd64` / `arm64`：Debian / Ubuntu（systemd）、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）。同一份 [v2.1.0 安装附件](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.1.0) 自动选择包管理器和服务方式，不需要 Git、Docker、Node.js 或编译器。
+支持 Linux `amd64` / `arm64`：Debian / Ubuntu（systemd）、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）。同一份 [v2.1.1 安装附件](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.1.1) 自动选择包管理器和服务方式，不需要 Git、Docker、Node.js 或编译器。
 
 精简 VPS 若缺少 Bash 和 curl，可先以 root 按系统安装：
 
@@ -17,7 +17,7 @@
 | Oracle Linux | `dnf -y install bash ca-certificates curl`；已有可用的 curl / curl-minimal 则不用重装。 |
 
 ```bash
-curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.1.0/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
+curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.1.1/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
 ```
 
 建议在自己的目录下载，确认仓库和版本后执行；Release 同时提供 `edge-stack-install.sh.sha256`，将其下载到同一目录后可用 `sha256sum -c edge-stack-install.sh.sha256` 检查文件传输是否完整。已登录 root 的话去掉 `sudo`。安装器默认尝试识别公网 IPv4；云 NAT 下识别不了时，在执行命令末尾加 `--ip 203.0.113.10` 并换成实际公网地址。域名可传 `--domain edge.example.com`，其他参数见 `bash ./edge-stack-install.sh --help`。

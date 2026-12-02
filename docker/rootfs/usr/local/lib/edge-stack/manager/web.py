@@ -215,8 +215,8 @@ class Handler(Access, BaseHTTPRequestHandler):
                 elif ident == store.DEFAULT_INBOUND:
                     status, action = badge("启用", "ok"), f'<a href="{PREFIX}devices?inbound={ident}">添加设备</a>'
                 else:
-                    listeners = store.permitted_devices(state, ident, revoked)
-                    status = badge("暂停", "paused") if not item["enabled"] else badge("监听", "listen") if listeners else badge("等待添加设备", "wait")
+                    permitted = store.permitted_devices(state, ident, revoked)
+                    status = badge("暂停", "paused") if not item["enabled"] else badge("监听", "listen") if permitted else badge("等待添加设备", "wait")
                     action = self.form("toggle", number, hidden("inbound", ident),
                                        "暂停" if item["enabled"] else "启用", secondary=True)
                     if item["enabled"]:
