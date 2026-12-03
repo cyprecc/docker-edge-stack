@@ -36,6 +36,8 @@ def render(runtime: dict, state: dict, revoked: set[str], data: Path) -> dict[st
                 managed.append(original | {"server_port": inbound["port"], "method": store.AEAD_METHOD,
                                            "password": user["credential"]})
         config = {"mode": "tcp_and_udp", "fast_open": True, "servers": [original, *managed]} if managed else original
+        if bind := runtime.get("egress_ipv4"):
+            config["outbound_bind_addr"] = bind
         config["acl"] = str(data / edge.SS_EGRESS_ACL)  # global for both single- and multi-server configs
         files["shadowsocks"] = (data / "shadowsocks/config.json", json.dumps(config, indent=2) + "\n")
     if "hysteria2" in runtime["protocols"]:

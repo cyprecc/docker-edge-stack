@@ -10,9 +10,11 @@ usage() {
 usage: edge <command>
 
   info         show panel and node endpoints
+  panel-path   show the current console path (default /mytw/)
   credentials  show the one-time setup code or current username
   reset-login  revoke sessions and issue a new one-time setup code
   status       show supervisor status and listening ports
+  doctor       diagnose local listeners/certificates; see edge doctor --help
   links        print share links for enabled nodes
   sub          print the Base64 subscription
   qr           list generated QR files
@@ -26,7 +28,7 @@ case "${1:-info}" in
   info)
     python3 "$lib/edge.py" info
     ;;
-  credentials|reset-login)
+  credentials|reset-login|panel-path)
     python3 "$lib/edge.py" "$1"
     ;;
   status)
@@ -44,6 +46,10 @@ case "${1:-info}" in
       if [[ -n "$port" ]]; then ports+="|$port"; fi
     done <<<"$managed"
     ss -lntup 2>/dev/null | grep -E ":($ports)\b" || true
+    ;;
+  doctor)
+    shift
+    exec python3 "$lib/edge.py" doctor "$@"
     ;;
   links)
     python3 "$lib/edge.py" links

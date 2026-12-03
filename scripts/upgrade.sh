@@ -60,6 +60,7 @@ fi
 if [[ -f "$ROOT/data/management.sqlite3" ]]; then
   require_manager_image "$image" || die "this image cannot load the managed inbounds"
 fi
+preflight_egress_ipv4 "$image" "${EDGE_EGRESS_IPV4:-}" || die 'could not validate EDGE_EGRESS_IPV4; the existing container was not replaced'
 "${COMPOSE[@]}" up -d --no-build --pull never --remove-orphans
 
 health="unknown"
@@ -80,6 +81,7 @@ if [[ "$health" != "healthy" ]]; then
   For a private panel, verify that the rollback image supports panel access:
     docker image inspect -f '{{index .Config.Labels "io.edgestack.panel-access"}}' edge-stack:rollback
   If a management database exists, also require io.edgestack.manager=3.
+  If EDGE_EGRESS_IPV4 is set, the rollback image must also support source binding.
   If compatible, activate it with:
     EDGE_IMAGE=edge-stack:rollback docker compose up -d --no-build --force-recreate
 EOF

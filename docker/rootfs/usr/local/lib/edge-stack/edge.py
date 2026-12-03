@@ -27,7 +27,7 @@ from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 DATA = Path(os.environ.get("EDGE_DATA_DIR", "/data")).resolve()
 # Docker keeps its original locations; native installs use dedicated package, state
 # and socket directories rather than writing to the host's /data or /run.
@@ -35,6 +35,8 @@ RUN_DIR = Path(os.environ.get("EDGE_RUN_DIR", "/run"))
 BIN_DIR = Path(os.environ.get("EDGE_BIN_DIR", "/usr/local/bin"))
 LIB_DIR = Path(__file__).resolve().parent
 MANAGER_SOCKET = RUN_DIR / "edge-manager/http.sock"
+DEFAULT_PANEL_PATH = "mytw"
+PANEL_PATH_FILE = "panel-path.txt"
 TEMPLATE = Path(
     os.environ.get(
         "EDGE_PANEL_TEMPLATE", "/usr/share/edge-stack/panel.template.html"
@@ -199,6 +201,28 @@ def make_url(scheme: str, host: str, port: int, path: str = "/") -> str:
     if not path.startswith("/"):
         path = "/" + path
     return f"{scheme}://{netloc}{path}"
+
+
+def validate_panel_path(value: str) -> str:
+    slug = value.strip().removeprefix("/").removesuffix("/").lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", slug):
+        raise ConfigError("后台后缀须为 1–48 个字母、数字、连字符或下划线，且以字母或数字开头。")
+    if slug in {"manage", "healthz", "qr", "sub"}:
+        raise ConfigError("这是保留路径，请换一个后台后缀。")
+    return slug
+
+
+def panel_prefix(data: Path | None = None) -> str:
+    path = (DATA if data is None else data) / PANEL_PATH_FILE
+    try:
+        slug = validate_panel_path(path.read_text(encoding="ascii"))
+    except FileNotFoundError:
+        slug = DEFAULT_PANEL_PATH
+    return f"/{slug}/"
+
+
+def console_url(c: dict, data: Path | None = None) -> str:
+    return c["panel_url"] + (panel_prefix(data).lstrip("/") if management_enabled(c) else "")
 
 
 def detect_public_ip(domain: str) -> str:
@@ -493,7 +517,7 @@ def enabled_protocols() -> list[str]:
     return parse_protocols(read_json(runtime).get("protocols", list(PROTOCOL_SERVICES))) if runtime.exists() else ["vless"]
 
 
-def upgrade_settings(additions: str) -> dict:
+def upgrade_settings(additions: str, panel_port: str = "") -> dict:
     """Extend the running selection, allocating only new default listeners."""
     from manager import configs, store
     from manager.service import check_available, listeners
@@ -502,10 +526,22 @@ def upgrade_settings(additions: str) -> dict:
     current["protocols"] = existing = parse_protocols(current.get("protocols", list(PROTOCOL_SERVICES)))
     extra = [name for name in parse_protocols(additions) if name not in existing] if additions else []
     candidate = current | {"protocols": parse_protocols(existing + extra)}
-    if extra:
+    if panel_port:
+        if current.get("panel_access") not in ("public", "direct"):
+            raise ConfigError("--upgrade --panel-port is for an existing direct or public panel; it does not change panel access mode")
+        if not re.fullmatch(r"[0-9]{1,5}", panel_port):
+            raise ConfigError("panel port must be a decimal number")
+        candidate["panel_port"] = parse_port(int(panel_port), "EDGE_PANEL_PORT")
+    move = candidate["panel_port"] != current["panel_port"]
+    if extra or move:
         state, revoked = store.existing_state(DATA / store.FILENAME)
         available = store.available_protocols(candidate)
         occupied = store.reserved_sockets(current) | listeners()
+        if move:
+            new_panel = ("tcp", candidate["panel_port"])
+            if new_panel in occupied:
+                raise ConfigError(f"panel TCP {new_panel[1]} is already in use; existing listeners were not changed")
+            occupied.add(new_panel)
         for item in state["inbounds"]:
             if (kind := store.protocol(item)) in available:
                 occupied |= store.sockets(kind, item["port"])
@@ -529,6 +565,8 @@ def upgrade_settings(additions: str) -> dict:
 
 
 def resolve_settings(protocols: list[str] | None = None) -> dict:
+    from manager import egress
+
     if protocols is None:
         protocols = enabled_protocols()
     # A domain bound later through the console lives in runtime.json; the
@@ -556,11 +594,14 @@ def resolve_settings(protocols: list[str] | None = None) -> dict:
             raise ConfigError("EDGE_PANEL_ALLOW must contain trusted IP addresses or CIDRs") from exc
         if not panel_allow or any(ipaddress.ip_network(value).prefixlen == 0 for value in panel_allow):
             raise ConfigError("direct panel access requires EDGE_PANEL_ALLOW with trusted management IPs")
-    default_port = 17890 if access == "public" else 8443 if domain and legacy else 2087
+    default_port = (443 if domain and access in ("public", "direct") else
+                    17890 if access == "public" else 8443 if domain and legacy else 2087)
     if access == previous.get("panel_access", "legacy"):
         default_port = previous.get("panel_port", default_port)
     panel_port = parse_port(env_int("EDGE_PANEL_PORT", default_port), "EDGE_PANEL_PORT")
-    vless_port = parse_port(env_int("EDGE_VLESS_PORT", previous.get("vless_port", 443)), "EDGE_VLESS_PORT")
+    # Only fresh domain HTTPS panels choose a different node default.
+    vless_default = 2443 if panel_port == 443 and domain and access in ("public", "direct") else 443
+    vless_port = parse_port(env_int("EDGE_VLESS_PORT", previous.get("vless_port", vless_default)), "EDGE_VLESS_PORT")
     hy2_port = parse_port(env_int("EDGE_HY2_PORT", previous.get("hy2_port", 443)), "EDGE_HY2_PORT")
     ss_port = parse_port(
         env_int("EDGE_SS_PORT", previous.get("ss_port", 9443 if domain else 8443)), "EDGE_SS_PORT"
@@ -598,7 +639,7 @@ def resolve_settings(protocols: list[str] | None = None) -> dict:
         tcp.append(caddy_http_port)
     for ports, transport in ((tcp, "TCP"), (udp, "UDP")):
         if len(ports) != len(set(ports)):
-            raise ConfigError(f"two enabled listeners use the same {transport} port")
+            raise ConfigError(f"two enabled listeners use the same {transport} port; keep existing node ports and use an unused panel port or HTTPS frontend")
 
     panel_user = env("EDGE_PANEL_USER", "admin")
     if not USER_RE.fullmatch(panel_user):
@@ -653,6 +694,7 @@ def resolve_settings(protocols: list[str] | None = None) -> dict:
         "public_ip": public_ip,
         "public_host": public_host,
         "node_host": public_host,
+        "egress_ipv4": egress.settings(),
         "panel_access": access,
         "panel_scheme": panel_scheme,
         "panel_host": panel_host,
@@ -729,7 +771,7 @@ def configure_node_tls(c: dict, data: Path) -> None:
         cert, key = ensure_cert(c["domain"], c["public_ip"], "", data, name="node")
         c["node_tls_pin"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
     c["node_tls_cert"], c["node_tls_key"] = str(cert), str(key)
-    if "singbox" in c["protocols"] and c["node_tls_pin"]:
+    if c["node_tls_pin"]:
         public = run(["openssl", "x509", "-in", str(cert), "-noout", "-pubkey"]).stdout
         body = "".join(line for line in public.splitlines() if not line.startswith("-----"))
         c["node_tls_spki"] = base64.b64encode(hashlib.sha256(base64.b64decode(body)).digest()).decode()
@@ -827,6 +869,12 @@ def bind_domain(raw: str) -> None:
 
 
 def xray_config(c: dict, state: dict | None = None, revoked: set[str] | None = None) -> dict:
+    direct = {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs"}}
+    blocked = ["geoip:private"]
+    if bind := c.get("egress_ipv4"):
+        direct["sendThrough"] = bind
+        direct["settings"]["domainStrategy"] = "ForceIPv4"
+        blocked.append("::/0")
     inbounds = [vless_inbound(c, "vless-reality", c["vless_port"], c["short_id"],
                               [vless_client(c["uuid"], "edge-vless")])]
     if state is not None:
@@ -850,13 +898,13 @@ def xray_config(c: dict, state: dict | None = None, revoked: set[str] | None = N
         "log": {"loglevel": c["log_level"], "access": "none"},
         "inbounds": inbounds,
         "outbounds": [
-            {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs"}},
+            direct,
             {"tag": "block", "protocol": "blackhole"},
         ],
         "routing": {
             "domainStrategy": "AsIs",
             "rules": [
-                {"type": "field", "ip": ["geoip:private"], "outboundTag": "block"},
+                {"type": "field", "ip": blocked, "outboundTag": "block"},
                 {"type": "field", "port": "25", "outboundTag": "block"},
             ],
         },
@@ -919,7 +967,7 @@ def tls_inbound(c: dict, item: dict, devices: list[dict]) -> dict:
 
 
 def shadowsocks_config(c: dict) -> dict:
-    return {
+    config = {
         "server": "0.0.0.0",
         "server_port": c["ss_port"],
         "password": c["ss_password"],
@@ -928,6 +976,9 @@ def shadowsocks_config(c: dict) -> dict:
         "timeout": 300,
         "fast_open": True,
     }
+    if bind := c.get("egress_ipv4"):
+        config["outbound_bind_addr"] = bind
+    return config
 
 
 def hysteria_config(c: dict, *, data: Path | None = None, port: int | None = None, auth: dict | None = None) -> str:
@@ -945,6 +996,9 @@ def hysteria_config(c: dict, *, data: Path | None = None, port: int | None = Non
         "quic": {"initStreamReceiveWindow": 8388608, "maxStreamReceiveWindow": 8388608,
                  "initConnReceiveWindow": 20971520, "maxConnReceiveWindow": 20971520},
     }
+    if bind := c.get("egress_ipv4"):
+        config["outbounds"] = [{"name": "bound-v4", "type": "direct", "direct": {"mode": "4", "bindIPv4": bind}}]
+        config["acl"]["rules"].append({"outbound": "reject", "match": 'cidr("::/0")'})
     # Hysteria serves its own 404 unless the operator has chosen an upstream.
     if c["masquerade_url"]:
         config["masquerade"] = {"type": "proxy", "proxy": {"url": c["masquerade_url"], "rewriteHost": True, "insecure": False}}
@@ -961,9 +1015,10 @@ def _panel_routes(c: dict, hash_value: str, https: bool) -> str:
                 X-Frame-Options "DENY"
                 Referrer-Policy "no-referrer"
                 Permissions-Policy "geolocation=(), microphone=(), camera=()"
-                Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
                 Cache-Control "no-store"
 """
+    if not management_enabled(c):
+        security_headers += "                Content-Security-Policy \"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'\"\n"
     if https:
         security_headers += '                Strict-Transport-Security "max-age=31536000"\n'
     security_headers += "                -Server\n            }\n"
@@ -973,10 +1028,7 @@ def _panel_routes(c: dict, hash_value: str, https: bool) -> str:
         address_guard = f"        @untrusted not remote_ip 127.0.0.1 ::1 {' '.join(hosts)}\n        respond @untrusted 404\n"
     if management_enabled(c):
         handlers = f"""        handle {{
-{security_headers}            @console path /manage/*
-            header @console Content-Security-Policy "default-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-            redir /manage /manage/ 308
-            reverse_proxy unix/{MANAGER_SOCKET} {{
+{security_headers}            reverse_proxy unix/{MANAGER_SOCKET} {{
                 header_up -Authorization
                 header_up X-Edge-HTTPS {1 if https else 0}
                 header_up X-Edge-Client {{http.request.remote.host}}
@@ -1110,7 +1162,16 @@ def caddy_config(c: dict, password_hash: str) -> str:
         lines.extend(("", f"http://{c['domain']}:{c['caddy_http_port']} {{"))
         if c["nginx_forward"]:
             lines.append("    bind 127.0.0.1")
-        lines.extend(("    respond 404", "}"))
+        if https and management_enabled(c) and c["panel_port"] == 443 and c["caddy_http_port"] == 80 and not c["nginx_forward"]:
+            # HTTP-01 is handled by Caddy itself. For all other paths, only
+            # redirect to the configured HTTPS host; never serve logins on port 80.
+            lines.extend(("    route {",))
+            if hosts := c.get("panel_allow"):
+                lines.append(f"        @untrusted not remote_ip 127.0.0.1 ::1 {' '.join(hosts)}")
+                lines.append("        respond @untrusted 404")
+            lines.extend((f"        redir https://{c['domain']}{{uri}} 308", "    }", "}"))
+        else:
+            lines.extend(("    respond 404", "}"))
     return "\n".join(lines) + "\n"
 
 
@@ -1374,7 +1435,7 @@ def render_panel(c: dict) -> None:
         .replace("{{PROTOCOLS}}", str(len(protocols)))
         .replace("{{IP}}", html.escape(c["public_host"]))
         .replace("{{ACTIVE_PROTOCOLS}}", html.escape(" · ".join(NODE_META[p][0] for p in protocols)))
-        .replace("{{MANAGE_LINK}}", '<a class="btn" href="/manage/">打开管理后台</a>'
+        .replace("{{MANAGE_LINK}}", '<a class="btn" href="{{CONSOLE_PATH}}">打开管理后台</a>'
                  if management_enabled(c) else "")
         .replace("{{SUB_SHARE}}", sub_share)
         .replace("{{SUB_QR}}", sub_qr)
@@ -1468,7 +1529,7 @@ def bootstrap() -> None:
         # Preserve earlier operators; never reopen setup when an account exists.
         Auth(DATA).initialize(old.get("panel_user", ""), old.get("panel_password", ""))
 
-    from manager import configs, firewall, store
+    from manager import configs, egress, firewall, store
 
     state, revoked = store.existing_state(DATA / store.FILENAME)
     store.validate_ports(c, state)
@@ -1486,7 +1547,8 @@ def bootstrap() -> None:
         c["key_path"] = str(key)
         c["hy2_cert_pin"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
     if "ss2022" in protocols:
-        atomic_write(DATA / SS_EGRESS_ACL, "[outbound_block_list]\n" + "\n".join(LOCAL_NETWORKS) + "\n", 0o600)
+        blocked = (*LOCAL_NETWORKS, *egress.ss_native_ipv6_networks()) if c["egress_ipv4"] else LOCAL_NETWORKS
+        atomic_write(DATA / SS_EGRESS_ACL, "[outbound_block_list]\n" + "\n".join(blocked) + "\n", 0o600)
     files = configs.render(c, state, revoked, DATA)
     for path, content in files.values():
         atomic_write(path, content, 0o600)
@@ -1507,7 +1569,7 @@ def bootstrap() -> None:
         runtime["panel_password_hash"] = password_hash
     write_json(DATA / "runtime.json", runtime, 0o600)
 
-    log(f"ready: mode={c['mode']} panel={c['panel_url']}")
+    log(f"ready: mode={c['mode']} panel={console_url(c)}")
     log(f"enabled protocols: {', '.join(protocols)}")
     if c["acme_enabled"]:
         log(f"ACME HTTP port: {c['caddy_http_port']} (Nginx forwarding: {c['nginx_forward']})")
@@ -1521,12 +1583,12 @@ def rebuild_panel() -> None:
         return
     c = read_json(runtime_file)
     render_panel(c)
-    log(f"panel rebuilt: {c['panel_url']}")
+    log(f"panel rebuilt: {console_url(c)}")
 
 
 def print_credentials() -> None:
     runtime = read_json(DATA / "runtime.json")
-    print(f"panel: {runtime['panel_url']}")
+    print(f"panel: {console_url(runtime)}")
     if runtime["panel_access"] == "legacy":
         print(f"user:  {runtime['panel_user']}")
         print(f"pass:  {runtime['panel_password']}")
@@ -1535,7 +1597,7 @@ def print_credentials() -> None:
 
         username, claim = Auth(DATA).identity()
         if claim:
-            print(f"setup: {claim}  (one-time code; set your account at /manage/setup)")
+            print(f"setup: {claim}  (one-time code; open the panel URL above)")
         else:
             print(f"user:  {username}  (password is not stored in plaintext)")
     if runtime.get("public_subscription", True):
@@ -1555,7 +1617,7 @@ def print_info() -> None:
     runtime = read_json(DATA / "runtime.json")
     print(f"EdgeStack {runtime.get('version', VERSION)}")
     print(f"mode:     {runtime['mode']}")
-    print(f"panel:    {runtime['panel_url']}")
+    print(f"panel:    {console_url(runtime)}")
     if runtime.get("panel_access") == "private":
         port = runtime["panel_port"]
         print(f"tunnel:   ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} USER@{runtime['public_ip']}")
@@ -1577,6 +1639,10 @@ def main(argv: list[str]) -> int:
             bootstrap()
         elif command == "install-preflight":
             install_preflight()
+        elif command == "egress-preflight":
+            from manager import egress
+
+            egress.settings()
         elif command == "detect-ip":
             print(detect_public_ip(""))
         elif command == "bind-domain":
@@ -1585,13 +1651,18 @@ def main(argv: list[str]) -> int:
             rebuild_panel()
         elif command == "panel-access":
             print(panel_access())
+        elif command == "panel-path":
+            print(panel_prefix())
         elif command == "protocols":
             print(",".join(enabled_protocols()))
         elif command == "upgrade-settings":
-            c = upgrade_settings(argv[2] if len(argv) > 2 else "")
+            panel_port = argv[3] if len(argv) > 3 else ""
+            c = upgrade_settings(argv[2] if len(argv) > 2 else "", panel_port)
             print("EDGE_PROTOCOLS=" + ",".join(c["protocols"]))
             for key in ("vless_port", "ss_port", "hy2_port"):
                 print(f"EDGE_{key.upper()}={c[key]}")
+            if panel_port:
+                print(f"EDGE_PANEL_PORT={c['panel_port']}")
         elif command == "managed-ports":
             from manager import store
 
@@ -1611,6 +1682,10 @@ def main(argv: list[str]) -> int:
             files = configs.render(c, state, revoked, DATA)
             atomic_write(Path(configs.MANAGED_SUPERVISOR), configs.supervisor_programs(files), 0o600)
             write_supervisor_config(protocols_for(c), management_enabled(c))
+        elif command == "doctor":
+            from manager import doctor
+
+            return doctor.main(argv[2:], DATA)
         elif command == "credentials":
             print_credentials()
         elif command == "reset-login":
@@ -1620,7 +1695,7 @@ def main(argv: list[str]) -> int:
         elif command in {"links", "sub"}:
             print((DATA / "links" / ("all.txt" if command == "links" else "sub.txt")).read_text(), end="")
         else:
-            print("usage: edge.py {bootstrap|prepare|install-preflight|detect-ip|bind-domain|panel|panel-access|protocols|upgrade-settings|managed-ports|supervisor-config|credentials|reset-login|info|links|sub}", file=sys.stderr)
+            print("usage: edge.py {bootstrap|prepare|install-preflight|egress-preflight|detect-ip|bind-domain|panel|panel-access|panel-path|protocols|upgrade-settings|managed-ports|supervisor-config|doctor|credentials|reset-login|info|links|sub}", file=sys.stderr)
             return 2
     except ConfigError as exc:
         print(f"[edge-stack] ERROR: {exc}", file=sys.stderr, flush=True)

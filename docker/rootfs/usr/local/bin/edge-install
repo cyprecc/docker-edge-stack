@@ -10,7 +10,8 @@ Requires a running local Docker Engine on Linux (Debian/Ubuntu, Alpine,
 Oracle Linux 9+, etc.). Detects the public IPv4 automatically. New installs
 keep the console on loopback; access it through an SSH tunnel.
 
-  --ip PUBLIC_IPV4        pin this public IPv4 (normally auto-detected)
+  --ip PUBLIC_IPV4        advertise this IPv4 (normally auto-detected)
+  --egress-ipv4 ADDRESS   bind forwarding to an assigned local IPv4, or use auto
   --domain DNS_NAME       advertise this DNS name instead of the IP
   --panel-access MODE     private (fresh install), direct, public or legacy
                           direct: HTTP by IP, HTTPS with a domain; requires --panel-allow
@@ -18,13 +19,14 @@ keep the console on loopback; access it through an SSH tunnel.
   --panel-allow IP/CIDR   trusted operator sources, comma-separated
   --protocols LIST        vless,ss2022,hysteria2,singbox or all (default: vless)
                           singbox adds AnyTLS and TUIC v5 (on demand)
-  --panel-port PORT       console port (private: 2087; public: 17890)
+  --panel-port PORT       console port (private: 2087; HTTPS domain: 443)
+                          also allowed on --upgrade for an existing direct or public panel
   --vless-port PORT       initial VLESS TCP port (default: 443)
   --ss-port PORT          initial SS2022 TCP+UDP port (IP 8443 / DNS 9443)
   --hy2-port PORT         initial Hysteria2 UDP port (default: 443)
   --dir ABSOLUTE_PATH      host data directory (default: /opt/edge-stack)
   --name NAME             container name (default: edge-stack)
-  --image IMAGE           deployment image (default: holliscc/edge-stack:2.2.0)
+  --image IMAGE           deployment image (default: holliscc/edge-stack:2.3.0)
   --upgrade               replace the managed container, keeping deployment settings and data
   --enable-protocols LIST add to the running selection during --upgrade (or use all)
   --firewall              enable the optional host helper (requires Python 3 and ss)
@@ -38,21 +40,21 @@ EOF
 die() { printf 'edge-install: %s\n' "$*" >&2; exit 1; }
 install_dir=/opt/edge-stack
 name=edge-stack
-image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.2.0}"
+image="${EDGE_INSTALL_IMAGE:-holliscc/edge-stack:2.3.0}"
 # Empty overrides let the runtime select fresh defaults or reuse installed policy.
 protocols= panel= access= enable_protocols=
-ip= domain= vless= ss= hy2= panel_allow=
+ip= domain= vless= ss= hy2= panel_allow= egress_ipv4=
 upgrade=0 overrides=0 firewall=0
 while (($#)); do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --upgrade) upgrade=1; shift ;;
     --firewall) firewall=1; shift ;;
-    --ip|--domain|--protocols|--enable-protocols|--panel-port|--vless-port|--ss-port|--hy2-port|--dir|--name|--image|--panel-access|--panel-allow)
+    --ip|--egress-ipv4|--domain|--protocols|--enable-protocols|--panel-port|--vless-port|--ss-port|--hy2-port|--dir|--name|--image|--panel-access|--panel-allow)
       [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value"
-      case "$1" in --image|--name|--enable-protocols) ;; *) overrides=1 ;; esac
+      case "$1" in --image|--name|--enable-protocols|--egress-ipv4|--panel-port) ;; *) overrides=1 ;; esac
       case "$1" in
-        --ip) ip="$2" ;; --domain) domain="$2" ;; --protocols) protocols="$2" ;; --enable-protocols) enable_protocols="$2" ;;
+        --ip) ip="$2" ;; --egress-ipv4) egress_ipv4="$2" ;; --domain) domain="$2" ;; --protocols) protocols="$2" ;; --enable-protocols) enable_protocols="$2" ;;
         --panel-port) panel="$2" ;; --vless-port) vless="$2" ;; --ss-port) ss="$2" ;; --hy2-port) hy2="$2" ;;
         --dir) install_dir="$2" ;; --name) name="$2" ;; --image) image="$2" ;; --panel-access) access="$2" ;; --panel-allow) panel_allow="$2" ;;
       esac
@@ -60,6 +62,7 @@ while (($#)); do
     *) die "unknown option: $1 (use --help)" ;;
   esac
 done
+[[ "$egress_ipv4" =~ ^([0-9.]+|auto)?$ ]] || die '--egress-ipv4 needs a local IPv4 address or auto'
 [[ -z "$enable_protocols" || $upgrade == 1 ]] || die '--enable-protocols requires --upgrade; use --protocols for a new install'
 for port in "$panel" "$vless" "$ss" "$hy2"; do
   [[ -z "$port" ]] && continue
@@ -79,7 +82,7 @@ fi
 engine_os="$(docker info --format '{{.OSType}}')" || die 'start the local Docker daemon and use root or an authorized user'
 [[ "$engine_os" == linux ]] || die 'use Docker Engine on the Linux VPS'
 if (( upgrade )); then
-  (( overrides == 0 )) || die 'with --upgrade only --image, --name, --enable-protocols and --firewall may be specified'
+  (( overrides == 0 )) || die 'with --upgrade only --image, --name, --enable-protocols, --panel-port, --egress-ipv4 and --firewall may be specified'
   docker container inspect "$name" >/dev/null 2>&1 || die 'no existing EdgeStack container'
   project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$name")"
   [[ -z "$project" || "$project" == '<no value>' ]] || die 'use the Compose upgrade instructions for this container'
@@ -108,6 +111,31 @@ if [[ -e /sys/fs/selinux/enforce ]]; then
   data=(-v "$install_dir:/data:Z")
 fi
 backup=
+egress_value=""
+if (( upgrade )); then
+  # Reuse saved overrides unless an explicit address or auto was requested.
+  args=(--network host --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true)
+  saved_env="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name")"
+  while IFS= read -r entry; do
+    case "$entry" in
+      EDGE_PROTOCOLS=*|EDGE_VLESS_PORT=*|EDGE_SS_PORT=*|EDGE_HY2_PORT=*) ;;
+      EDGE_PANEL_PORT=*) if [[ -z "$panel" ]]; then args+=(-e "$entry"); fi ;;
+      EDGE_EGRESS_IPV4=*)
+        if [[ -z "$egress_ipv4" ]]; then egress_value="${entry#*=}"; args+=(-e "$entry"); fi ;;
+      EDGE_*=*) args+=(-e "$entry") ;;
+    esac
+  done <<<"$saved_env"
+fi
+if [[ -n "$egress_ipv4" ]]; then
+  if [[ "$egress_ipv4" != auto ]]; then egress_value="$egress_ipv4"; fi
+  args+=(-e "EDGE_EGRESS_IPV4=$egress_value")
+fi
+if [[ -n "$egress_value" ]]; then
+  # The candidate's preflight also refuses older images that ignore binding.
+  docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges:true \
+    -e "EDGE_EGRESS_IPV4=$egress_value" --entrypoint python3 "$image" \
+    /usr/local/lib/edge-stack/edge.py egress-preflight || die 'could not validate the egress IPv4 with the selected image'
+fi
 if (( upgrade )); then
   # Check additions against saved state and the host's live sockets before stopping anything.
   preflight=(--network host --cap-drop ALL --security-opt no-new-privileges:true -v "$install_dir:/data:ro")
@@ -117,19 +145,15 @@ if (( upgrade )); then
     if [[ -n "$label" ]]; then preflight+=(--security-opt "label=level:${label#*:*:*:}"); fi
   fi
   saved_settings="$(docker run --rm "${preflight[@]}" --entrypoint python3 \
-    "$image" /usr/local/lib/edge-stack/edge.py upgrade-settings "$enable_protocols")" || die 'could not preserve/extend the protocol selection'
+    "$image" /usr/local/lib/edge-stack/edge.py upgrade-settings "$enable_protocols" "$panel")" || die 'could not validate the upgrade; previous container is unchanged'
+  if [[ -n "$panel" && "$saved_settings" != *EDGE_PANEL_PORT=* ]]; then
+    die 'the selected image does not support moving the HTTPS panel on upgrade'
+  fi
   backup="${name}-before-$(date +%Y%m%d%H%M%S)"
   docker stop "$name" >/dev/null
   backup_file="$(dirname -- "$install_dir")/$backup.tar.gz"
   (umask 077; tar -czf "$backup_file" -C "$install_dir" .) || { docker start "$name" >/dev/null; die 'backup failed; kept the previous container'; }
   docker rename "$name" "$backup"
-  args=(--network host --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true)
-  while IFS= read -r entry; do
-    case "$entry" in
-      EDGE_PROTOCOLS=*|EDGE_VLESS_PORT=*|EDGE_SS_PORT=*|EDGE_HY2_PORT=*) ;;
-      EDGE_*=*) args+=(-e "$entry") ;;
-    esac
-  done < <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$backup")
   while IFS= read -r entry; do args+=(-e "$entry"); done <<<"$saved_settings"
   printf 'Previous container: %s; private state backup: %s\n' "$backup" "$backup_file"
 else

@@ -88,8 +88,14 @@ class PanelDeploymentTests(unittest.TestCase):
         direct = self.config(EDGE_PANEL_ACCESS="direct", EDGE_PANEL_ALLOW="192.0.2.25")
         self.assertEqual(direct["panel_url"], "http://203.0.113.10:2087/")
         self.assertIn("not remote_ip 127.0.0.1 ::1 192.0.2.25/32", edge.caddy_config(direct, ""))
+        direct_ip80 = self.config(EDGE_PANEL_ACCESS="direct", EDGE_PANEL_ALLOW="192.0.2.25", EDGE_PANEL_PORT="80")
+        self.assertEqual(edge.console_url(direct_ip80), "http://203.0.113.10/mytw/")
+        self.assertFalse(direct_ip80["acme_enabled"])
         domain = self.config(EDGE_PANEL_ACCESS="direct", EDGE_PANEL_ALLOW="192.0.2.25", EDGE_DOMAIN="edge.example.com")
-        self.assertEqual(domain["panel_url"], "https://edge.example.com:2087/")
+        self.assertEqual(domain["panel_url"], "https://edge.example.com/")
+        self.assertEqual(domain["panel_port"], 443)
+        self.assertEqual(domain["vless_port"], 2443)
+        self.assertEqual(edge.console_url(domain), "https://edge.example.com/mytw/")
         self.assertTrue(domain["acme_enabled"])
 
     def test_legacy_detection_and_explicit_migration(self):
@@ -136,15 +142,15 @@ class PanelDeploymentTests(unittest.TestCase):
     def test_public_panel_with_domain_uses_acme(self):
         self.data.mkdir()
         c = self.config(EDGE_PANEL_ACCESS="public", EDGE_DOMAIN="edge.example.com")
-        self.assertEqual(c["panel_url"], "https://edge.example.com:17890/")
+        self.assertEqual(edge.console_url(c), "https://edge.example.com/mytw/")
         self.assertEqual(c["node_host"], "edge.example.com")
         self.assertTrue(c["acme_enabled"])
         self.assertEqual(c["caddy_http_port"], 80)
         edge.configure_node_tls(c, self.data)
         caddy = edge.caddy_config(c, "test-hash")
-        self.assertIn("https://edge.example.com:17890 {", caddy)
+        self.assertIn("https://edge.example.com:443 {", caddy)
         self.assertIn("issuer acme", caddy)
-        self.assertIn("https://:17890 {", caddy)
+        self.assertIn("https://:443 {", caddy)
         self.assertIn("tls ", caddy)
         self.assertIn("http_port 80", caddy)
         self.assertIn("auto_https disable_redirects", caddy)
@@ -164,6 +170,47 @@ class PanelDeploymentTests(unittest.TestCase):
         c = self.config(EDGE_PANEL_ACCESS="public", EDGE_PANEL_PORT="2443")
         self.assertEqual(c["panel_port"], 2443)
         self.assertEqual(c["panel_url"], "https://203.0.113.10:2443/")
+
+    def test_https_panel_upgrade_validates_443_without_moving_nodes(self):
+        self.data.mkdir()
+        current = self.config(EDGE_DOMAIN="edge.example.com", EDGE_PANEL_ACCESS="direct",
+                              EDGE_PANEL_ALLOW="192.0.2.41", EDGE_PANEL_PORT="2087", EDGE_VLESS_PORT="2443")
+        path = self.data / "runtime.json"
+        edge.write_json(path, current, 0o600)
+        with patch("manager.service.listeners", return_value={("tcp", 2443)}):
+            candidate = edge.upgrade_settings("", "443")
+            self.assertEqual(candidate["panel_port"], 443)
+            self.assertEqual(candidate["vless_port"], 2443)
+            self.assertEqual(edge.upgrade_settings("")["panel_port"], 2087)
+        with patch("manager.service.listeners", return_value={("tcp", 443)}):
+            with self.assertRaisesRegex(edge.ConfigError, "already in use"):
+                edge.upgrade_settings("", "443")
+        current["vless_port"] = 443
+        edge.write_json(path, current, 0o600)
+        with patch("manager.service.listeners", return_value=set()):
+            with self.assertRaisesRegex(edge.ConfigError, "already in use"):
+                edge.upgrade_settings("", "443")
+        self.assertEqual(edge.read_json(path)["vless_port"], 443)
+        self.assertEqual(edge.read_json(path)["panel_port"], 2087)
+        current.update(domain="", acme_enabled=False, caddy_http_port=0)
+        edge.write_json(path, current, 0o600)
+        with patch("manager.service.listeners", return_value={("tcp", 443)}):
+            self.assertEqual(edge.upgrade_settings("", "80")["panel_port"], 80)
+        current["panel_access"] = "private"
+        edge.write_json(path, current, 0o600)
+        with self.assertRaisesRegex(edge.ConfigError, "does not change panel access"):
+            edge.upgrade_settings("", "443")
+
+    def test_panel_path_validation_and_cli_url(self):
+        self.data.mkdir()
+        c = self.config()
+        self.assertEqual(edge.console_url(c), "http://127.0.0.1:2087/mytw/")
+        self.assertEqual(edge.validate_panel_path("/custom-entry_2/"), "custom-entry_2")
+        for slug in ("", "/", "../admin", "a/b", "a?x=1", "%61", "<script>", "sub", "qr", "healthz", "manage", "x" * 49):
+            with self.subTest(slug=slug), self.assertRaises(edge.ConfigError):
+                edge.validate_panel_path(slug)
+        edge.atomic_write(self.data / edge.PANEL_PATH_FILE, "my-admin\n", 0o600)
+        self.assertEqual(edge.console_url(c), "http://127.0.0.1:2087/my-admin/")
 
     def test_ports_are_checked_by_transport(self):
         c = self.config(EDGE_HY2_PORT="2087", EDGE_PROTOCOLS="all")

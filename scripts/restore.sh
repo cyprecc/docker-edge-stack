@@ -71,6 +71,7 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     if [[ -f "$ROOT/data/management.sqlite3" ]]; then
       require_manager_image "$image" || exit 1
     fi
+    preflight_egress_ipv4 "$image" "${EDGE_EGRESS_IPV4:-}" || exit 1
     log "starting EdgeStack"
     docker compose up -d --no-build --pull never --remove-orphans
   ); then

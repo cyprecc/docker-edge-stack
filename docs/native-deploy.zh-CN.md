@@ -6,7 +6,7 @@
 
 ## GitHub 一键新装
 
-支持 Linux `amd64` / `arm64`：Debian / Ubuntu（systemd）、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）。同一份 [v2.2.0 安装附件](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.2.0) 自动选择包管理器和服务方式，不需要 Git、Docker、Node.js 或编译器。
+支持 Linux `amd64` / `arm64`：Debian / Ubuntu（systemd）、Alpine 3.22+（OpenRC）、Oracle Linux 9+（systemd）。同一份 [v2.3.0 安装附件](https://github.com/cyprecc/docker-edge-stack/releases/tag/v2.3.0) 自动选择包管理器和服务方式，不需要 Git、Docker、Node.js 或编译器。
 
 精简 VPS 若缺少 Bash 和 curl，可先以 root 按系统安装：
 
@@ -17,7 +17,7 @@
 | Oracle Linux | `dnf -y install bash ca-certificates curl`；已有可用的 curl / curl-minimal 则不用重装。 |
 
 ```bash
-curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.2.0/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
+curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.3.0/edge-stack-install.sh -o edge-stack-install.sh && sudo bash ./edge-stack-install.sh
 ```
 
 建议在自己的目录下载，确认仓库和版本后执行；Release 同时提供 `edge-stack-install.sh.sha256`，将其下载到同一目录后可用 `sha256sum -c edge-stack-install.sh.sha256` 检查文件传输是否完整。已登录 root 的话去掉 `sudo`。安装器默认尝试识别公网 IPv4；云 NAT 下识别不了时，在执行命令末尾加 `--ip 203.0.113.10` 并换成实际公网地址。域名可传 `--domain edge.example.com`，其他参数见 `bash ./edge-stack-install.sh --help`。
@@ -33,7 +33,7 @@ curl -fL https://github.com/cyprecc/docker-edge-stack/releases/download/v2.2.0/e
 - 新装时用 `--protocols vless,ss2022` 或 `--protocols all` 下载对应内核；未下载的内核不能只改 `EDGE_PROTOCOLS` 启用。1 GiB 小机不建议一开始全开，尤其是多个额外 Hysteria2 入站，它们各自运行一个进程。端口冲突可传 `--vless-port`、`--panel-port`、`--ss-port`、`--hy2-port`。
 - 与 Docker 版共用私有后台、设备凭据、导出、撤销和出站 ACL。安装器仅接管自己的 `/opt/edge-stack`、`/etc/edge-stack` 和对应的 systemd / OpenRC 服务。它是**新装入口**，不会自动迁移 Docker 目录、覆盖已有安装或接管 Nginx。公网后台/独立 HTTPS 订阅仍优先使用已有 Compose 部署流程。
 
-从你的电脑建立隧道，然后打开 `http://127.0.0.1:2087/manage/`：
+从你的电脑建立隧道，然后打开 `http://127.0.0.1:2087/mytw`：
 
 ```bash
 ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@VPS
@@ -51,7 +51,7 @@ sudo edge-stack logs              # 各内核滚动日志
 
 安装通过健康检查后会设置开机启动。安装失败时保留文件，请以 root 排查：systemd 用 `systemctl status edge-stack` 和 `journalctl -u edge-stack -n 60`，Alpine 用 `rc-service edge-stack status` 和 `edge-stack logs`。修复并通过健康检查后，分别用 `systemctl enable edge-stack` 或 `rc-update add edge-stack default` 设置开机启动。
 
-备份前先停止服务（`systemctl stop edge-stack` 或 `rc-service edge-stack stop`），备份 `/etc/edge-stack` 和 `/var/lib/edge-stack`，再启动。归档含密钥、证书和数据库；停用后也不要直接删除数据目录。已有原生安装用 [--upgrade](upgrade-2.2.zh-CN.md#免-docker)，需要增加协议时用 `--enable-protocols singbox` 或 `--enable-protocols all`；保留配置并先备份，不自动迁移 Docker 数据。
+备份前先停止服务（`systemctl stop edge-stack` 或 `rc-service edge-stack stop`），备份 `/etc/edge-stack` 和 `/var/lib/edge-stack`，再启动。归档含密钥、证书和数据库；停用后也不要直接删除数据目录。已有原生安装用 [--upgrade](upgrade-2.3.zh-CN.md#原生免-docker)，需要增加协议时用 `--enable-protocols singbox` 或 `--enable-protocols all`；保留配置并先备份，不自动迁移 Docker 数据。
 
 ## 发布安装脚本（维护者）
 

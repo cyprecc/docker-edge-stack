@@ -15,6 +15,15 @@ case "${1:-info}" in
       exec /sbin/rc-service edge-stack restart
     fi
     exec /usr/bin/systemctl restart edge-stack.service ;;
+  doctor)
+    # Native daemons can hold CAP_NET_BIND_SERVICE, so their socket owners
+    # may be invisible to the service user. Read just the kernel snapshot
+    # as root; parse it and read the service data only after dropping privileges.
+    if snapshot="$(PATH=/usr/sbin:/usr/bin:/sbin:/bin ss -H -lntup 2>/dev/null)"; then
+      export EDGE_DOCTOR_SOCKETS_STDIN=1
+      exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge" "$@" <<< "$snapshot"
+    fi
+    exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge" "$@" ;;
   # The helper reads service-writable data; do not run it as root.
   health) exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge-healthcheck" ;;
   *) exec /sbin/runuser -u edgestack --preserve-environment -- "$EDGE_BIN_DIR/edge" "$@" ;;

@@ -15,3 +15,12 @@ require_manager_image() {
   version="$(docker image inspect -f '{{index .Config.Labels "io.edgestack.manager"}}' "$1" 2>/dev/null)" || return 1
   [[ "$version" == 3 ]]
 }
+
+preflight_egress_ipv4() {
+  local image="$1" address="$2"
+  [[ -n "$address" ]] || return 0
+  # Use the same host network as Compose. A pre-binding image has no such command.
+  docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges:true \
+    -e "EDGE_EGRESS_IPV4=$address" --entrypoint python3 "$image" \
+    /usr/local/lib/edge-stack/edge.py egress-preflight
+}

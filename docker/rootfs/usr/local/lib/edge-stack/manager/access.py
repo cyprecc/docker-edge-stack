@@ -9,10 +9,9 @@ from http.cookies import SimpleCookie, CookieError
 from manager import store
 from manager.auth import TTL, TOKEN, USER, valid_password
 
-PREFIX = "/manage/"
-
 
 class Access:
+    prefix: str
     session = ""
 
     def csrf(self, action: str, revision: int = 0, fields: dict | None = None) -> str:
@@ -57,7 +56,7 @@ class Access:
         self.page(title, "", f'''<section class="box access-card">
             <div class="access-mark" aria-hidden="true">E</div>
             <p class="eyebrow">{"初次使用" if setup else "七天会话"}</p><h2>{title}</h2>{notice}
-            <form action="{PREFIX}{action}" method="post" class="access-form">
+            <form action="{self.prefix}{action}" method="post" class="access-form">
               <input type="hidden" name="token" value="{self.csrf(action)}">{code}
               <label>账号<input name="username" maxlength="64" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
               {password}{confirmation}<label class="check"><input data-show-passwords type="checkbox"> 显示密码</label>
@@ -65,10 +64,10 @@ class Access:
             </form><p class="muted">此浏览器登录状态保留 7 天，主动退出会立即失效。</p></section>''', status, guest=True)
 
     def account_submit(self, path: str):
-        setup = path == PREFIX + "setup"
+        setup = path == self.prefix + "setup"
         _, claim = self.server.auth.identity()
         if setup != bool(claim):
-            return self.redirect(PREFIX + ("setup" if claim else "login"))
+            return self.redirect(self.prefix + ("setup" if claim else "login"))
         form = self.fields()
         if not self.matches(self.csrf("setup" if setup else "login"), form.get("token", "")):
             return self.account_page(setup, "页面已过期，请重试。", 403)
@@ -86,4 +85,4 @@ class Access:
             attempts[peer] = (deadline, failures + 1)
             return self.account_page(setup, "认领码错误或已用过。" if setup else "账号或密码错误。", 401)
         attempts.pop(peer, None)
-        return self.redirect(PREFIX, result)
+        return self.redirect(self.prefix, result)

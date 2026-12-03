@@ -45,9 +45,9 @@ if has vless; then
 fi
 if has ss2022; then
   fetch "https://github.com/shadowsocks/shadowsocks-rust/releases/download/v${SHADOWSOCKS_VERSION}/shadowsocks-v${SHADOWSOCKS_VERSION}.${ss_arch}.tar.xz" "$ss_sha"
-  tar -xJf "$tmp/archive" -C "$tmp" ssserver
-  install -m 0755 "$tmp/ssserver" "$out/bin/ssserver"
-  rm -f "$tmp/ssserver"
+  tar -xJf "$tmp/archive" -C "$tmp" ssserver sslocal
+  install -m 0755 "$tmp/ssserver" "$tmp/sslocal" "$out/bin/"
+  rm -f "$tmp/ssserver" "$tmp/sslocal"
 fi
 if has hysteria2; then
   fetch "https://github.com/apernet/hysteria/releases/download/app/v${HYSTERIA_VERSION}/hysteria-linux-${arch}" "$hy_sha"
