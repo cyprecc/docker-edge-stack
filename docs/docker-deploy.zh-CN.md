@@ -1,6 +1,6 @@
 # Docker 一键部署 EdgeStack
 
-本页使用固定版本 `holliscc/edge-stack:2.2.0`（Linux amd64/arm64），同版镜像也通过 `ghcr.io/cyprecc/edge-stack:2.2.0` 分发。不要把本地 `dist/` 中的旧镜像当作新版。若只有 2.0.1 镜像，新装时请显式传 `--panel-access private`；该旧镜像不包含新版的出站限制。
+本页使用固定版本 `holliscc/edge-stack:2.3.0`（Linux amd64/arm64），同版镜像也通过 `ghcr.io/cyprecc/edge-stack:2.3.0` 分发。不要把本地 `dist/` 中的旧镜像当作新版。若只有 2.0.1 镜像，新装时请显式传 `--panel-access private`；该旧镜像不包含新版的出站限制。
 
 ## 新装
 
@@ -35,16 +35,16 @@ systemctl enable --now docker
 在安装了 Docker Engine 的 Linux VPS 上执行（无需 Git、Python 或 Compose；建议使用当前 Docker Engine/CLI）。安装器通过本机 Docker daemon 启动服务，不自动改 SSH、防火墙、Nginx 或 DNS。
 
 ```bash
-sudo docker run --rm --network none --entrypoint cat holliscc/edge-stack:2.2.0 /usr/local/bin/edge-install > edge-docker-install.sh \
-  && sudo bash ./edge-docker-install.sh --image holliscc/edge-stack:2.2.0
+sudo docker run --rm --network none --entrypoint cat holliscc/edge-stack:2.3.0 /usr/local/bin/edge-install > edge-docker-install.sh \
+  && sudo bash ./edge-docker-install.sh --image holliscc/edge-stack:2.3.0
 ```
 
-访问 Docker Hub 不便时，可把命令中的**两处**镜像地址都换成 `ghcr.io/cyprecc/edge-stack:2.2.0`。
+访问 Docker Hub 不便时，可把命令中的**两处**镜像地址都换成 `ghcr.io/cyprecc/edge-stack:2.3.0`。
 
 新装自动探测公网 IPv4，默认只开 VLESS，后台为 **回环 HTTP 2087**，不开放公网订阅。命令里的 `sudo` 在已登录 root 的机器上可省略（Alpine 精简版通常没有 `sudo`）。Oracle 云 NAT 上若无法识别公网 IPv4，请直接传 `--ip`。SELinux 主机使用 `:Z` 标记专用数据目录，无需关闭 SELinux；不要把其他业务目录共享为本容器数据。自动识别失败时在最后加 `--ip 公网IPv4`；要启用全部模板再加 `--protocols all`。容器使用 host 网络，不需要 `-p`，常驻容器不挂载 Docker socket。安装器不会覆盖同名容器。
 
 1. 在 VPS 上用 `sudo docker exec edge-stack edge credentials` 领取一次性认领码，在网页自行设置账号密码。用 `sudo docker exec edge-stack edge info` 查看实际地址和端口（不含密码）。
-2. 在**自己的电脑**运行下面的 SSH 命令，保持连接，然后打开 `http://127.0.0.1:2087/manage/`。
+2. 在**自己的电脑**运行下面的 SSH 命令，保持连接，然后打开 `http://127.0.0.1:2087/mytw`。
 3. 在「入站」选择协议和端口，在「设备」添加独立凭据并导入。托管新入站添加有效设备后才监听，额外节点端口需自行放行。
 
 ```bash
@@ -65,14 +65,14 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@服务器IP
 
 把域名的 A 记录指向 VPS，在安装时传 `--domain edge.example.com`，或在管理页的「域名」中预览和确认绑定。**私有模式下，绑定域名只改变节点广告地址，不发布后台；仍然从原 SSH 隧道管理。** 更换节点地址后重新导入客户端配置。
 
-确实不能使用 SSH 隧道时，Docker 安装器支持显式 `--panel-access public`（默认 `17890/tcp`），请在云安全组只允许运维来源。建议同时指定域名，开放 TCP 80 供 Caddy 签发、续期；仅用 IP 时默认是自签证书，须通过可信渠道核对证书，不能忽略浏览器告警再输入密码。`--panel-access legacy` 只用于兼容已有部署：旧 IP 模式是明文 HTTP。若只需要客户端自动更新、不需要公网管理，请用[源码部署的独立 HTTPS 订阅](../README.zh-CN.md#域名直连)。
+确实不能使用 SSH 隧道时，推荐同时传 `--domain edge.example.com --panel-allow 192.0.2.25/32`（换成你自己的域名及管理来源地址）。域名 HTTPS 后台默认用 TCP 443，网址是 `https://edge.example.com/mytw`；若不加来源限制而显式选 `--panel-access public`，请在云安全组只允许运维来源。TCP 80 用于签发、续期；仅用 IP 且显式选 public 时仍用原默认 `17890/tcp` 与自签证书，不要忽略证书告警再输入密码。[已有监听冲突的处理](upgrade-2.3.zh-CN.md#要把已有域名后台改成免填端口)。`--panel-access legacy` 只用于兼容已有部署：旧 IP 模式是明文 HTTP。若只需要客户端自动更新、不需要公网管理，请用[源码部署的独立 HTTPS 订阅](../README.zh-CN.md#域名直连)。
 
 ### 证书、备份和升级
 
-更新、按需增加内核和回退见 [升级到 2.2](upgrade-2.2.zh-CN.md#已安装任选对应方式)。可信来源 HTTP 直连和 `--firewall` 见 [2.1 文档](upgrade-2.1.zh-CN.md)。
+更新、按需增加内核和回退见 [升级到 2.3](upgrade-2.3.zh-CN.md#vps-上升级按原安装方式选一条)。可信来源 HTTP 直连和 `--firewall` 见 [2.1 文档](upgrade-2.1.zh-CN.md)。
 
 - 托管 Trojan TLS 和 VLESS/VMess TLS/WS 默认提供固定证书的 Mihomo/Xray 配置。若要使用通用链接，把与节点地址匹配、客户端信任的证书全链和未加密私钥放在数据目录的 `tls/fullchain.pem` 和 `tls/privkey.pem`，私钥权限 `0600`。续期由证书管理工具负责，更新后重启并按需重新导入。旧 Hysteria2 证书不受此设置控制。
-- **Docker 安装器部署**：记录原参数（地址、协议、端口、数据目录和容器名）；停止容器再备份整个数据目录，如 `sudo cp -a /opt/edge-stack/data /opt/edge-stack/backup-before-upgrade`。将停下的旧容器改名，使用新镜像、原目录和原参数安装。省略 `--panel-access` 会沿用数据内记录的模式，**不会**替已有公网后台收口；要收口请传 `--panel-access private --panel-port 2087`，确认隧道可用后删除旧安全组放行规则。回退前先停新容器、恢复匹配旧版本的备份。
+- **Docker 安装器部署**：按照 [2.3 的 `--upgrade` 命令](upgrade-2.3.zh-CN.md#docker-一键安装) 更新，不使用新装命令。升级保留现有访问模式、端口和节点凭据，备份原数据并保留旧容器；回退先停新版，再恢复与旧容器配套的数据。已有公开后台不会被自动收口。
 - **已有 Compose 或公开订阅**：不要对其数据目录运行这个 Docker 安装器。请在原部署目录按 [README 的迁移步骤](../README.zh-CN.md#已有部署迁移)先备份，再预览和升级。
 - 备份含数据库、证书和全部节点凭据，须限制读取；恢复旧备份后重新核查设备撤销记录。排障用 `sudo docker exec edge-stack edge status` 或 `sudo docker logs --tail 60 edge-stack`，不要公开凭据。
 
@@ -84,8 +84,8 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@服务器IP
 
 ```bash
 docker login -u holliscc
-docker buildx build --platform linux/amd64,linux/arm64 --tag holliscc/edge-stack:2.2.0 --push .
-docker buildx imagetools inspect holliscc/edge-stack:2.2.0
+docker buildx build --platform linux/amd64,linux/arm64 --tag holliscc/edge-stack:2.3.0 --push .
+docker buildx imagetools inspect holliscc/edge-stack:2.3.0
 ```
 
 或使用现有 GitHub Actions 工作流发布新的版本标签。不要把登录令牌、`.env`、`data/` 或部署私钥加入镜像或提交 Git。

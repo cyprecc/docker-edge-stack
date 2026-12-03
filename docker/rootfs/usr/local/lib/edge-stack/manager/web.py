@@ -20,7 +20,6 @@ from manager.auth import Auth
 from manager.service import FIELDS, Manager, listeners
 from manager.store import Error
 
-PREFIX = "/manage/"
 WEB_ROOT = edge.TEMPLATE.parent / "manager"
 SOCKET = edge.MANAGER_SOCKET
 
@@ -120,7 +119,7 @@ class Handler(Access, BaseHTTPRequestHandler):
         # User labels, URLs and request bodies may contain credentials.
         pass
 
-    def send(self, status, body, content_type="text/html; charset=utf-8", filename=None):
+    def send(self, status, body, content_type="text/html; charset=utf-8", filename=None, *, console=True):
         if isinstance(body, str):
             body = body.encode()
         self.send_response(status)
@@ -128,6 +127,11 @@ class Handler(Access, BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if content_type.startswith("text/html"):
+            policy = "default-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            if not console:  # The old download page still includes legacy inline assets.
+                policy += "; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+            self.send_header("Content-Security-Policy", policy)
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -136,20 +140,21 @@ class Handler(Access, BaseHTTPRequestHandler):
 
     def page(self, title: str, section: str, body: str, status: int = 200, *, guest=False):
         nav = "".join(
-            f'<a href="{PREFIX}{url}"{aria}>{NAV_ICONS[url]}<span>{name}</span></a>'
-            for name, url in (("概览", ""), ("入站", "inbounds"), ("设备", "devices"), ("域名", "domain"), ("版本", "history"))
+            f'<a href="{self.prefix}{url}"{aria}>{NAV_ICONS[url]}<span>{name}</span></a>'
+            for name, url in (("概览", ""), ("入站", "inbounds"), ("设备", "devices"), ("设置", "domain"), ("版本", "history"))
             for aria in (' aria-current="page"' if url == section else "",)
         )
-        logout = (f'<form class="logout" action="{PREFIX}logout" method="post">'
+        logout = (f'<form class="logout" action="{self.prefix}logout" method="post">'
                   f'{hidden("token", self.csrf("logout"))}<button type="submit" class="secondary">退出登录</button></form>')
-        content = (self.server.template.replace("{{TITLE}}", title).replace("{{NAV}}", "" if guest else nav)
+        content = (self.server.template.replace("{{PREFIX}}", self.prefix).replace("{{TITLE}}", title)
+                   .replace("{{NAV}}", "" if guest else nav)
                    .replace("{{LAYOUT}}", "guest" if guest else "console")
                    .replace("{{LOGOUT}}", "" if guest else logout).replace("{{BODY}}", body))
         self.send(status, content)
 
     def error_page(self, exc: Error):
         self.page("操作未完成", "", f'<p class="notice">{escape(str(exc))}</p>'
-                  f'<p><a class="button" href="{PREFIX}">返回管理后台</a></p>', exc.status)
+                  f'<p><a class="button" href="{self.prefix}">返回管理后台</a></p>', exc.status)
 
     @property
     def manager(self) -> Manager:
@@ -160,25 +165,42 @@ class Handler(Access, BaseHTTPRequestHandler):
         token = self.csrf("preview", revision)
         style = " danger" if danger else " secondary" if secondary else ""
         css = f' class="{style.strip()}"' if style else ""
-        return (f'<form action="{PREFIX}preview" method="post">' + hidden("operation", operation)
+        return (f'<form action="{self.prefix}preview" method="post">' + hidden("operation", operation)
                 + hidden("revision", revision) + hidden("token", token) + controls
                 + f'<button{css} type="submit">{button}</button></form>')
 
     def do_GET(self):
+        self.prefix = edge.panel_prefix(self.manager.data)
         path = urlsplit(self.path).path
         try:
-            if path.startswith(PREFIX) and path[len(PREFIX) - 1:] in self.server.assets:
-                content_type, body = self.server.assets[path[len(PREFIX) - 1:]]
+            # Keep old 2.2 bookmarks usable only while the default path is in use.
+            # After customization neither /manage nor the old suffix reveals the new URL.
+            default_prefix = f"/{edge.DEFAULT_PANEL_PATH}/"
+            if path == self.prefix.rstrip("/") or (self.prefix == default_prefix and path in ("/manage", "/manage/")):
+                return self.redirect(self.prefix)
+            if path == "/":
+                if not self.logged_in():
+                    if self.prefix == default_prefix:
+                        return self.redirect(self.prefix)
+                    return self.send(404, "Not found", "text/plain")
+                return self.download(path)
+            if path.startswith(("/qr/", "/sub/")):
+                if self.logged_in():
+                    return self.download(path)
+                return self.send(404, "Not found", "text/plain")
+            if not path.startswith(self.prefix):
+                return self.send(404, "Not found", "text/plain")
+            route = path[len(self.prefix) - 1:]
+            if route in self.server.assets:
+                content_type, body = self.server.assets[route]
                 return self.send(200, body, content_type)
             if not self.logged_in():
                 _, claim = self.server.auth.identity()
-                destination = PREFIX + ("setup" if claim else "login")
+                destination = self.prefix + ("setup" if claim else "login")
                 return self.account_page(bool(claim)) if path == destination else self.redirect(destination)
-            if not path.startswith(PREFIX):
-                return self.download(path)
-            if path in ("/manage/setup", "/manage/login"):
-                return self.redirect(PREFIX)
-            path = path[len(PREFIX) - 1:]
+            if route in ("/setup", "/login"):
+                return self.redirect(self.prefix)
+            path = route
             match = re.fullmatch(r"/devices/([a-f0-9]{32})(?:/([a-z0-9]+))?", path)
             if match:
                 return self.device_export(*match.groups())
@@ -192,7 +214,8 @@ class Handler(Access, BaseHTTPRequestHandler):
 
     def download(self, path: str):
         if path == "/":
-            return self.send(200, (self.manager.data / "panel/index.html").read_bytes())
+            body = (self.manager.data / "panel/index.html").read_text(encoding="utf-8")
+            return self.send(200, body.replace("{{CONSOLE_PATH}}", self.prefix), console=False)
         qr = re.fullmatch(r"/qr/(?:vless|ss|hy2|sub)\.png", path)
         sub = re.fullmatch(r"/sub/[0-9a-fA-F]{16,64}(?:\.qx\.txt|\.txt|\.yaml)", path)
         if qr or sub:
@@ -211,13 +234,13 @@ class Handler(Access, BaseHTTPRequestHandler):
             enabled = sum(store.inbound_active(runtime, item) for item in inbounds)
             count = sum(item["active"] for item in devices)
             host = escape(runtime["node_host"])
-            manage_url = f'{escape(runtime["panel_url"])}manage/'
+            manage_url = escape(runtime["panel_url"] + self.prefix.lstrip("/"))
             if runtime["panel_access"] == "public":
                 access_label = "域名直连" if runtime.get("domain") else "IP 直连"
             else:
                 access_label = {"private": "SSH 隧道", "direct": "限制来源直连"}[runtime["panel_access"]]
             bound = runtime.get("domain", "")
-            domain_cell = escape(bound) if bound else f'<a href="{PREFIX}domain">未绑定，去绑定</a>'
+            domain_cell = escape(bound) if bound else f'<a href="{self.prefix}domain">未绑定，去绑定</a>'
             protocols = "".join(f'<span class="chip">{store.PROTOCOLS[kind][0]}</span>' for kind in templates)
             self.page("概览", "", f'''
                 <p class="subtitle">管理入站、独立设备凭据和客户端导入配置。</p>
@@ -226,38 +249,51 @@ class Handler(Access, BaseHTTPRequestHandler):
                   <section><span>未撤销设备</span><strong data-count="{count}">{count}</strong></section>
                   <section><span>当前配置版本</span><strong>#{number}</strong></section>
                 </div>
-                <section class="box"><h2>当前部署</h2><dl><dt>节点地址</dt><dd class="mono">{host}</dd>
+                <section class="box"><h2>当前部署</h2><dl><dt>节点公布入口</dt><dd class="mono">{host}</dd>
+                <dt>转发出站配置</dt><dd>{escape(runtime.get("egress_ipv4", "")) + "（本机 IPv4，非 NAT 后地址）" if runtime.get("egress_ipv4") else "跟随 VPS 系统路由"}</dd>
                 <dt>域名</dt><dd class="mono">{domain_cell}</dd>
                 <dt>后台访问</dt><dd>{access_label} · <span class="mono">{manage_url}</span></dd>
-                <dt>可创建协议</dt><dd>{protocols}<br><a href="{PREFIX}inbounds#protocols">查看完整目录</a></dd></dl>
-                <p class="muted">这里展示本机配置，不代表客户端线路实测结果。</p>
-                <div class="actions"><a class="button" href="{PREFIX}inbounds#new">新建入站</a>
-                <a class="button secondary" href="{PREFIX}devices">添加设备</a>
+                <dt>可创建协议</dt><dd>{protocols}<br><a href="{self.prefix}inbounds#protocols">查看完整目录</a></dd></dl>
+                <p class="muted">节点地址是公布的入口，不等于 VPS 或代理的实际出口 IP。这里不代表客户端线路实测结果。</p>
+                <details class="tune"><summary>怎么检查代理和出口？</summary>
+                  <p>先在 VPS 运行 <code>edge doctor</code>（Docker 容器内）或 <code>sudo edge-stack doctor</code>（原生）。检查进程、监听归属和证书，不发公网请求。</p>
+                  <p>需要实测时用 <code>--egress</code> 检查 VPS 的出口，或从设备的导入页取得 <code>--device</code> 命令来验证该节点。最后还须从实际客户端验证公网可达性。</p>
+                </details>
+                <div class="actions"><a class="button" href="{self.prefix}inbounds#new">新建入站</a>
+                <a class="button secondary" href="{self.prefix}devices">添加设备</a>
                 <a href="/">查看原有节点与订阅</a></div></section>''')
         elif path == "/inbounds":
+            try:
+                occupied = listeners()
+            except Error:
+                occupied = None
             rows = []
+
+            def local_status(kind, port):
+                if occupied is None:
+                    return badge("应监听 · 未核对", "wait")
+                if store.sockets(kind, port) <= occupied:
+                    return badge("本机端口已占用", "listen")
+                return badge("预期端口未监听", "paused")
             for item in inbounds:
                 ident = item["id"]
                 kind = store.protocol(item)
                 if kind not in templates:
                     status, action = badge("未在部署中启用", "off"), "—"
                 elif ident == store.DEFAULT_INBOUND:
-                    status, action = badge("启用", "ok"), f'<a class="button secondary" href="{PREFIX}devices?inbound={ident}#add-device">添加设备</a>'
+                    status, action = local_status(kind, item["port"]), f'<a class="button secondary" href="{self.prefix}devices?inbound={ident}#add-device">添加设备</a>'
                 else:
                     permitted = store.permitted_devices(state, ident, revoked)
-                    status = badge("暂停", "paused") if not item["enabled"] else badge("监听", "listen") if permitted else badge("等待添加设备", "wait")
+                    status = badge("暂停", "paused") if not item["enabled"] else local_status(kind, item["port"]) if permitted else badge("等待添加设备", "wait")
                     action = self.form("toggle", number, hidden("inbound", ident),
                                        "暂停" if item["enabled"] else "启用", secondary=True)
                     if item["enabled"]:
-                        action += f'<a class="button secondary" href="{PREFIX}devices?inbound={ident}#add-device">添加设备</a>'
+                        action += f'<a class="button secondary" href="{self.prefix}devices?inbound={ident}#add-device">添加设备</a>'
                 rows.append((escape(item["name"]), store.PROTOCOLS[kind][0],
                              f'<span class="mono">{item["port"]}/{store.socket_label(kind)}</span>', status,
                              f'<div class="actions">{action}</div>'))
             saved = table(("名称", "协议", "端口", "状态", "操作"), rows)
-            try:
-                suggested = presets.recommendations(runtime, state, listeners())
-            except Error:
-                suggested = {}
+            suggested = presets.recommendations(runtime, state, occupied) if occupied is not None else {}
             options = "".join(f'<option value="{kind}" data-port="{suggested.get(kind, ("",))[0] or ""}" '
                               f'data-details="{escape(presets.details(kind, runtime))}"'
                               f'{" data-path" if kind in store.PATH_PROTOCOLS else ""}>{store.PROTOCOLS[kind][0]}</option>'
@@ -285,7 +321,8 @@ class Handler(Access, BaseHTTPRequestHandler):
                 <section class="box wizard-panel" id="new"><span class="eyebrow">节点向导</span><h2>新建节点</h2>
                 <p class="subtitle">推荐参数已填好。保留首台设备，即可在确认后直接导入。</p>
                 {form}<p class="muted">{escape(firewall)}</p></section>
-                <section class="box list-section" id="saved-inbounds"><h2>已保存的入站</h2>{saved}</section>
+                <section class="box list-section" id="saved-inbounds"><h2>已保存的入站</h2>{saved}
+                <p class="muted">本机端口被占用不代表它属于 EdgeStack，也不证明能认证、转发或从公网访问。用 <code>edge doctor</code> 核对进程归属。</p></section>
                 {catalog(templates)}''')
         elif path == "/devices":
             inbound_map = {item["id"]: item for item in inbounds}
@@ -294,8 +331,8 @@ class Handler(Access, BaseHTTPRequestHandler):
                 inbound = inbound_map[item["inbound"]]
                 available = store.inbound_active(runtime, inbound)
                 can_export = item["active"] and available
-                status = badge("已撤销", "revoked") if not item["active"] else badge("入站未启用", "off") if not available else badge("可用", "ok")
-                export = f'<a class="button secondary" href="{PREFIX}devices/{item["id"]}">导入</a>' if can_export else ""
+                status = badge("已撤销", "revoked") if not item["active"] else badge("入站未启用", "off") if not available else badge("可导入", "ok")
+                export = f'<a class="button secondary" href="{self.prefix}devices/{item["id"]}">导入</a>' if can_export else ""
                 revoke = self.form("revoke", number, hidden("device", item["id"]), "撤销", danger=True) if item["active"] else ""
                 rows.append((escape(item["name"]), escape(inbound["name"]), status,
                              f'<div class="actions">{export}{revoke}</div>' if export or revoke else "—"))
@@ -307,7 +344,7 @@ class Handler(Access, BaseHTTPRequestHandler):
             form = self.form("device", number, '<div class="fields"><label>设备名称'
                              '<input name="name" required maxlength="48" placeholder="例如：我的手机"></label>'
                              f'<label>关联入站<select name="inbound" required>{choices}</select></label></div>',
-                             "预览新设备") if choices else f'<a href="{PREFIX}inbounds#new">先新建一个入站</a>'
+                             "预览新设备") if choices else f'<a href="{self.prefix}inbounds#new">先新建一个入站</a>'
             self.page("设备", "devices", f'''
                 <p class="subtitle">为每台设备生成独立凭据，随时撤销。旧节点不会列在这里。</p>
                 <div class="jump-links"><a href="#add-device">添加设备</a></div>
@@ -315,25 +352,33 @@ class Handler(Access, BaseHTTPRequestHandler):
                 <section class="box" id="add-device"><h2>添加设备</h2>{form}</section>''')
         elif path == "/domain":
             bound = runtime.get("domain", "")
-            manage_url = f'{escape(runtime["panel_url"])}manage/'
+            manage_url = escape(runtime["panel_url"] + self.prefix.lstrip("/"))
             verb = "更换域名" if bound else "绑定域名"
             access_note = {"private": "后台只监听回环，请使用 SSH 隧道。",
                            "direct": "后台仅向允许的管理 IP 开放；无域名时仅在可信网络使用 HTTP。",
                            "public": "请验证后台的 TLS 证书后再输入密码。"}[runtime["panel_access"]]
-            acme_note = (" 域名证书签发和续期需要公网 TCP 80。"
-                         if runtime["panel_access"] != "private" or runtime["subscription_port"] else "")
+            acme_note = (" 域名证书签发和续期需要公网 TCP 80。" if runtime["acme_enabled"] else "")
+            if bound and runtime["panel_access"] != "private" and runtime["panel_port"] != 443:
+                access_note += " 域名免填写端口需使用 HTTPS 443；当前端口保留，避免影响现有节点。"
             status = f'''<section class="box"><h2>当前配置</h2><dl>
                 <dt>域名</dt><dd class="mono">{escape(bound) or "未绑定"}</dd>
                 <dt>后台地址</dt><dd class="mono">{manage_url}</dd>
                 <dt>节点地址</dt><dd class="mono">{escape(runtime["node_host"])}</dd></dl>
                 <p class="muted">{access_note}{acme_note}</p></section>'''
+            path_form = f'''<section class="box"><h2>管理后台后缀</h2>
+                <p class="muted">默认 <code>mytw</code>。修改后立即使用新网址；不用重启，不改节点、端口、账号或登录状态。后缀不能代替密码或来源限制。</p>
+                <form action="{self.prefix}panel-path" method="post">{hidden("token", self.csrf("panel-path"))}
+                  <div class="fields"><label>网址后缀<input name="suffix" required maxlength="48" value="{self.prefix.strip('/')}"
+                    placeholder="mytw" autocapitalize="none" spellcheck="false"></label></div>
+                  <button type="submit">保存并打开新入口</button>
+                </form></section>'''
             form = f'''<section class="box"><h2>{verb}</h2>
                 <p class="muted">先把域名的 A 记录指向本机 IP <span class="mono">{escape(runtime["public_ip"])}</span>。绑定后请重新导入使用新地址的节点配置。</p>
-                <form action="{PREFIX}domain" method="post">{hidden("token", self.csrf("domain"))}<div class="fields">
+                <form action="{self.prefix}domain" method="post">{hidden("token", self.csrf("domain"))}<div class="fields">
                 <label>域名<input name="domain" required maxlength="253" placeholder="proxy.example.com"
                 inputmode="url" autocapitalize="none" spellcheck="false"></label></div>
                 <button type="submit">预览绑定</button></form></section>'''
-            self.page("域名", "domain", status + form)
+            self.page("后台设置", "domain", status + path_form + form)
         else:
             rows = []
             for item in history:
@@ -361,7 +406,7 @@ class Handler(Access, BaseHTTPRequestHandler):
         if kind:
             data = exports.export_data(runtime, inbound, device, kind)
             return self.send(200, data, "text/plain; charset=utf-8", exports.FORMATS[kind][0])
-        url = f"{PREFIX}devices/{ident}"
+        url = f"{self.prefix}devices/{ident}"
         protocol = store.protocol(inbound)
         help_text = {
             "vless": "请使用支持当前 REALITY / Vision 的客户端。",
@@ -371,7 +416,7 @@ class Handler(Access, BaseHTTPRequestHandler):
             "vless-xhttp": "需要支持 XHTTP stream-up 的 Xray 或 Mihomo。自签证书请下载带固定值的配置。",
             "anytls": "自签证书请用带固定值的 sing-box 1.13+ 或 Mihomo 配置。",
             "tuic": "需要支持 TUIC v5 的客户端。自签证书请用带固定值的 sing-box 1.13+ 或 Mihomo 配置。",
-        }.get(protocol, "自签证书只提供带固定值的配置。使用匹配节点地址的公开受信证书后，可导出链接和二维码。")
+        }.get(protocol, "自签证书请用带校验的 Xray、Mihomo 或 sing-box 1.14 配置。Orbit 优先导入 sing-box JSON；不要关闭验证。公开受信证书可导出链接和二维码。")
         choices = exports.available(runtime, inbound)
         sharing = ""
         if "link" in choices:
@@ -389,7 +434,10 @@ class Handler(Access, BaseHTTPRequestHandler):
             <p class="subtitle">{escape(device['name'])} · {escape(inbound['name'])} · {store.PROTOCOLS[protocol][0]}</p>
             <p class="muted">{help_text}</p>{sharing}
             <section class="box"><h2>下载客户端配置</h2><ul class="downloads">{downloads}</ul>
-            <p class="muted">这些文件包含设备凭据。托管设备不会加入旧公开订阅。</p></section>''')
+            <p class="muted">除公共证书外，这些文件包含设备凭据。托管设备不会加入旧公开订阅。</p></section>
+            <section class="box"><h2>验证此设备</h2>
+            <p>在 VPS 上手动运行 <code>edge doctor --device {ident}</code>（Docker 容器内），原生安装用 <code>sudo edge-stack doctor --device {ident}</code>。</p>
+            <p class="muted">仅该命令会启动短时回环客户端，访问固定的 HTTPS IP 回显以验证转发；不重启服务，也不是从客户端网络测公网连通性。</p></section>''')
 
     def fields(self) -> dict[str, str]:
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
@@ -404,20 +452,23 @@ class Handler(Access, BaseHTTPRequestHandler):
             raise Error("无法读取表单。") from exc
 
     def do_POST(self):
+        self.prefix = edge.panel_prefix(self.manager.data)
         path = urlsplit(self.path).path
         try:
-            if path in ("/manage/setup", "/manage/login"):
+            if not path.startswith(self.prefix):
+                return self.send(404, "Not found", "text/plain")
+            if path in (self.prefix + "setup", self.prefix + "login"):
                 return self.account_submit(path)
             if not self.logged_in():
-                return self.redirect(PREFIX)
-            if path == "/manage/logout":
+                return self.redirect(self.prefix)
+            if path == self.prefix + "logout":
                 if not self.matches(self.csrf("logout"), self.fields().get("token", "")):
                     raise Error("退出请求已过期。", 403)
                 self.server.auth.logout(self.session)
-                return self.redirect(PREFIX + "login", "")
-            if not path.startswith(PREFIX):
-                raise Error("没有这个操作。", 404)
-            path = path[len(PREFIX) - 1:]
+                return self.redirect(self.prefix + "login", "")
+            path = path[len(self.prefix) - 1:]
+            if path == "/panel-path":
+                return self.save_panel_path()
             if path == "/domain":
                 return self.domain_preview()
             if path == "/domain-apply":
@@ -442,20 +493,33 @@ class Handler(Access, BaseHTTPRequestHandler):
                 inputs += hidden("token", self.csrf(operation, revision, values))
                 inputs += "".join(hidden(key, value) for key, value in values.items())
                 destination = self.destination(operation)
-                return self.page("应用前确认", destination.removeprefix(PREFIX), f'''
+                return self.page("应用前确认", destination.removeprefix(self.prefix), f'''
                     <section class="box confirm"><h2>{escape(summary)}</h2>
                     <p>{escape(impact)}</p>
-                    <div class="actions"><form action="{PREFIX}apply" method="post">{inputs}
+                    <div class="actions"><form action="{self.prefix}apply" method="post">{inputs}
                     <button type="submit">确认应用</button></form><a href="{destination}">取消</a></div></section>''')
             device = self.manager.apply(revision, operation, values)
-            return self.redirect(f"{PREFIX}devices/{device}" if device else self.destination(operation))
+            return self.redirect(f"{self.prefix}devices/{device}" if device else self.destination(operation))
         except Error as exc:
             self.error_page(exc)
 
-    @staticmethod
-    def destination(operation: str) -> str:
+    def destination(self, operation: str) -> str:
         page = "inbounds" if operation in ("inbound", "toggle") else "history" if operation == "rollback" else "devices"
-        return PREFIX + page
+        return self.prefix + page
+
+    def save_panel_path(self):
+        form = self.fields()
+        if not self.matches(self.csrf("panel-path"), form.get("token", "")):
+            raise Error("表单已失效。", 403)
+        try:
+            slug = edge.validate_panel_path(form.get("suffix", ""))
+        except edge.ConfigError as exc:
+            raise Error(str(exc)) from exc
+        try:
+            edge.atomic_write(self.manager.data / edge.PANEL_PATH_FILE, slug + "\n", 0o600)
+        except OSError as exc:
+            raise Error("无法保存后缀，后台地址没有更改。", 503) from exc
+        return self.redirect(f"/{slug}/domain")
 
     def domain_preview(self):
         form = self.fields()
@@ -478,10 +542,10 @@ class Handler(Access, BaseHTTPRequestHandler):
         return self.page("绑定前确认", "domain", f'''
             <section class="box confirm"><h2>把节点地址切换到 {escape(domain)}</h2>
             <p>已确认域名解析到本机 IP <span class="mono">{escape(ip)}</span>。后台访问模式不变，绑定后的管理入口：
-            <span class="mono">{escape(panel)}manage/</span>。</p>
-            <div class="actions"><form action="{PREFIX}domain-apply" method="post">
+            <span class="mono">{escape(panel + self.prefix.lstrip('/'))}</span>。</p>
+            <div class="actions"><form action="{self.prefix}domain-apply" method="post">
             {hidden("domain", domain)}{hidden("token", token)}
-            <button type="submit">确认绑定</button></form><a href="{PREFIX}domain">取消</a></div></section>''')
+            <button type="submit">确认绑定</button></form><a href="{self.prefix}domain">取消</a></div></section>''')
 
     def domain_apply(self):
         form = self.fields()
@@ -494,8 +558,8 @@ class Handler(Access, BaseHTTPRequestHandler):
         panel = self.manager.runtime["panel_url"]
         self.page("域名已绑定", "", f'''
             <section class="box confirm"><h2>{escape(domain)} 已绑定</h2>
-            <p>节点配置已更新。服务切换后的管理入口：<span class="mono">{escape(panel)}manage/</span>。</p>
-            <div class="actions"><a href="{PREFIX}">返回概览</a></div></section>''')
+            <p>节点配置已更新。服务切换后的管理入口：<span class="mono">{escape(panel + self.prefix.lstrip('/'))}</span>。</p>
+            <div class="actions"><a href="{self.prefix}">返回概览</a></div></section>''')
         self.manager.schedule_restart(daemons)
 
 

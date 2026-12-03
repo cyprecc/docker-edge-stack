@@ -5,7 +5,8 @@ A single-host proxy stack for a Linux VPS. One Compose deployment runs **VLESS R
 - [中文说明](README.zh-CN.md)
 - [Docker Hub one-command deployment and publishing (Chinese)](docs/docker-deploy.zh-CN.md)
 - [Native installation for small VPSs (Chinese)](docs/native-deploy.zh-CN.md)
-- [2.2 mobile console, protocol catalog and upgrade commands (Chinese)](docs/upgrade-2.2.zh-CN.md)
+- [2.3 console URL, editable path and upgrade commands (Chinese)](docs/upgrade-2.3.zh-CN.md)
+- [2.2 mobile console and protocol catalog (Chinese)](docs/upgrade-2.2.zh-CN.md)
 - [EdgeStack 2.0 product and engineering plan (Chinese)](docs/edgestack-2.0.zh-CN.md)
 
 The private console supports ten templates: VLESS REALITY, Trojan TLS, VLESS TLS/WebSocket, VMess TLS/WebSocket, VLESS TLS/XHTTP, Shadowsocks 2022, Shadowsocks AEAD, Hysteria2, AnyTLS, and TUIC v5. It manages inbounds, device credentials, client exports, revocation, and revision rollback. The original node links and subscriptions keep their existing workflow. Per-device HTTPS subscriptions, quotas, and multi-server management are not implemented.
@@ -49,7 +50,7 @@ The second example additionally needs public TCP 8443 and TCP 80 (ACME HTTP-01).
 
 ### Access and import
 
-With a private panel, connect from your computer and open `http://127.0.0.1:2087/manage/`. The original links and subscriptions are still at `/`. Both use the same seven-day browser session. Claim a fresh install with the one-time code from `edge credentials`, then choose a username and password. Existing accounts are retained. Keep plain HTTP inside a tunnel or a trusted, source-restricted network.
+With a private panel, connect from your computer and open `http://127.0.0.1:2087/mytw`. The original links and subscriptions are still at `/`. Both use the same seven-day browser session. Claim a fresh install with the one-time code from `edge credentials`, then choose a username and password. Existing accounts are retained. Keep plain HTTP inside a tunnel or a trusted, source-restricted network. In the console, change the suffix under **Settings**; the change does not restart the proxy or change its credentials. A URL such as `https://edge.example.com/mytw` needs a domain HTTPS panel on TCP 443. This is opt-in; an upgrade does not take 443 from an existing node.
 
 ```bash
 ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
@@ -57,7 +58,7 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
 sudo docker compose exec edge-stack edge credentials
 ```
 
-Find the full catalog in **Inbounds**, including templates that need an additional core. Add cores to an existing one-click install with [`--upgrade --enable-protocols all`](docs/upgrade-2.2.zh-CN.md#已安装任选对应方式). For a new Compose install, use `sudo ./deploy.sh --non-interactive --protocols all`. Choose a protocol and port in **Inbounds**, add a device, and open that device’s **Import** page. Open new inbound ports manually. A managed inbound starts listening when its first device is added and stops after the last valid device is revoked. The deployment-managed VLESS inbound can also accept managed devices without opening a new port.
+Find the full catalog in **Inbounds**, including templates that need an additional core. Add cores to an existing one-click install with [`--upgrade --enable-protocols all`](docs/upgrade-2.3.zh-CN.md). For a new Compose install, use `sudo ./deploy.sh --non-interactive --protocols all`. Choose a protocol and port in **Inbounds**, add a device, and open that device’s **Import** page. Open new inbound ports manually. A managed inbound starts listening when its first device is added and stops after the last valid device is revoked. The deployment-managed VLESS inbound can also accept managed devices without opening a new port.
 
 The three original protocols offer links, QR codes and Mihomo provider YAML. SS2022 requires a client with multi-user identity-key support; a native shadowsocks-rust JSON config is available. Hysteria2 supports a native config and a separate server certificate (run the client from their directory). Both that config and the Mihomo provider pin the certificate. Only use a URI with clients that enforce the pin. Re-import after any certificate replacement. Apply restarts only the affected daemon(s), so clients may briefly reconnect without changing credentials. Rolling back a managed version does not reactivate revoked devices. Managed devices are not included in the existing public subscription.
 
@@ -107,6 +108,8 @@ sudo ./deploy.sh --non-interactive --panel-access private \
 For an old IP-only deployment, omit `--subscription-port` and redistribute downloads, or migrate to HTTPS with a domain. Old access logs are not deleted. If they leaked, rotate the subscription token. Rotating the token does not revoke already-imported node credentials.
 
 ## Operations and development
+
+EdgeStack 2.3 adds `edge doctor`: check local processes, listener ownership and certificate dates without contacting the internet, or explicitly measure the server and a selected node’s egress. See the [forwarding and egress guide](docs/network-diagnostics.zh-CN.md). `EDGE_PUBLIC_IP` advertises the ingress address; optional `EDGE_EGRESS_IPV4` binds forwarding to an assigned local IPv4 address. Neither value promises a public NAT address.
 
 ```bash
 sudo docker compose ps

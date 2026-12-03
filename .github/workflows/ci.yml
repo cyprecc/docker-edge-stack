@@ -101,6 +101,7 @@ jobs:
         run: |
           docker run --rm --entrypoint python3 \
             -e EDGE_TEST_MODULE=/usr/local/lib/edge-stack/edge.py \
+            -e EDGE_TEST_STANDARD_HTTPS=1 \
             -v "$PWD/tests/caddy_smoke.py:/tmp/caddy_smoke.py:ro" \
             edge-stack:ci /tmp/caddy_smoke.py
 
@@ -122,7 +123,7 @@ jobs:
           docker compose up -d --no-build --pull never
           timeout 60 bash -c 'until docker exec edge-stack edge-healthcheck; do sleep 2; done'
           docker exec edge-stack pgrep -x xray
-          code="$(docker exec edge-stack curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:12087/manage/)"
+          code="$(docker exec edge-stack curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:12087/mytw/)"
           test "$code" = 303
           docker exec edge-stack bash -c '! pgrep -x ssserver && ! pgrep -x hysteria'
           docker exec edge-stack bash -c 'ss -H -lnt "sport = :12087" | grep -F 127.0.0.1:12087'

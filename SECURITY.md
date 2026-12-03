@@ -25,7 +25,9 @@ operator, not as a multi-tenant control plane.
   exists only to preserve previous deployments.
   The Docker installer's explicit `--panel-access public` publishes the HTTPS
   console: restrict the source addresses in your cloud firewall and verify the
-  certificate before sending credentials. Existing public/legacy panels are
+  certificate before sending credentials. With a DNS name, direct HTTPS defaults
+  to TCP 443 on fresh installs; upgrading does not change the old access mode or
+  listener. The editable console suffix (default `mytw`) is not an access control. Existing public/legacy panels are
   not migrated automatically; legacy IP mode is unencrypted HTTP. `/healthz`
   only answers loopback peers; never forward the panel through a public reverse
   proxy in private mode. The subscription listener never serves management.
@@ -47,6 +49,7 @@ operator, not as a multi-tenant control plane.
   globally routed addresses or replace the host/cloud firewall. Use the cloud
   provider's metadata protections as well. Hysteria uses a local 404 unless
   `EDGE_MASQUERADE_URL` explicitly selects an operator-controlled upstream.
+- **Diagnostics and egress binding**: `edge doctor` is local-only by default. With explicit egress tests it contacts fixed HTTPS IP-echo services, using a short-lived authenticated loopback client for node tests. Do not confuse a local result with remote reachability. Optional `EDGE_EGRESS_IPV4` binds client forwarding to an existing address and rejects IPv6 forwarding; it does not install firewall, routing or NAT rules. It does not provide an upstream SOCKS5 service or change panel access.
 - **Managed TCP TLS templates** use a certificate pin in native exports when running with a generated certificate. Only a certificate installed by the operator enables generic share links. Keep private keys out of the Docker build context and client exports.
 - **Hysteria2** uses a generated self-signed certificate. New managed exports pin
   its SHA-256 digest; use a client that enforces the pin (official Hysteria

@@ -5,7 +5,8 @@
 - [English documentation](README.md)
 - [Docker Hub 发布和 VPS 一键安装](docs/docker-deploy.zh-CN.md)
 - [1 核 1 GiB：免 Docker 安装](docs/native-deploy.zh-CN.md)
-- [2.2 手机后台、完整协议目录和升级](docs/upgrade-2.2.zh-CN.md)
+- [2.3 域名免端口、可改后台后缀和升级命令](docs/upgrade-2.3.zh-CN.md)
+- [2.2 手机后台与完整协议目录](docs/upgrade-2.2.zh-CN.md)
 - [EdgeStack 2.0 完整方案：后台页面、部署、协议、导入与验收](docs/edgestack-2.0.zh-CN.md)
 
 **同一个私有后台支持 10 个入站模板**：VLESS REALITY、Trojan TLS、VLESS TLS/WS、VMess TLS/WS、VLESS TLS/XHTTP、Shadowsocks 2022、Shadowsocks AEAD、Hysteria2、AnyTLS 和 TUIC v5。已具备入站启停、端口预检、独立设备凭据、按协议导入、撤销和回滚。旧节点和订阅保留。分设备 HTTPS 订阅、流量/配额和多服务器管理尚未接入。
@@ -55,7 +56,7 @@ sudo ./deploy.sh --non-interactive --domain edge.example.com \
 
 ### 管理面板与导入
 
-在自己的电脑建立 SSH 隧道（替换 SSH 用户和地址）。使用私有面板时，访问 `http://127.0.0.1:2087/manage/`；根路径仍展示原有节点和订阅。两处共用七天浏览器会话；新装需领取一次性认领码，已有部署保留原账号。HTTP 默认仅在 SSH 隧道内；可信网络 IP 直连请看 [2.1 说明](docs/upgrade-2.1.zh-CN.md)。
+在自己的电脑建立 SSH 隧道（替换 SSH 用户和地址）。使用私有面板时，访问 `http://127.0.0.1:2087/mytw`；根路径仍展示原有节点和订阅。两处共用七天浏览器会话；新装需领取一次性认领码，已有部署保留原账号。HTTP 默认仅在 SSH 隧道内；登录后在「设置 → 管理后台后缀」修改，保存即生效。若要用 `https://你的域名/mytw` 免填端口，需显式启用 HTTPS 后台并使用 TCP 443；[看配置和端口冲突说明](docs/upgrade-2.3.zh-CN.md#要把已有域名后台改成免填端口)。
 
 ```bash
 ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
@@ -63,7 +64,7 @@ ssh -N -L 127.0.0.1:2087:127.0.0.1:2087 USER@203.0.113.10
 sudo docker compose exec edge-stack edge credentials
 ```
 
-看不到某个模板时，在「入站 → 全部 10 种协议」看需要启用的内核。已安装的 Docker 或原生部署请用 [2.2 升级命令](docs/upgrade-2.2.zh-CN.md#已安装任选对应方式)。Compose 新装需要全部协议时：
+看不到某个模板时，在「入站 → 全部 10 种协议」看需要启用的内核。已安装的 Docker 或原生部署请用 [2.3 升级命令](docs/upgrade-2.3.zh-CN.md#vps-上升级按原安装方式选一条)。Compose 新装需要全部协议时：
 
 ```bash
 sudo ./deploy.sh --non-interactive --panel-access private --protocols all
@@ -133,6 +134,7 @@ sudo ./deploy.sh --non-interactive --panel-access private \
 sudo docker compose ps
 sudo docker compose logs -f --tail=100 edge-stack
 sudo docker compose exec edge-stack edge status
+sudo docker compose exec edge-stack edge doctor       # 默认只读，不访问公网
 sudo docker compose exec edge-stack edge credentials   # 含一次性认领码时不要分享
 sudo docker compose exec edge-stack edge links         # 包含节点凭据，按需执行
 sudo docker compose exec edge-stack edge rebuild
@@ -143,6 +145,8 @@ sudo ./scripts/upgrade.sh
 旧节点密钥在 `data/secrets.json`，托管入站、设备凭据和版本在 `data/management.sqlite3`。备份时不要同时应用后台配置；当前备份是包含凭据的未加密归档，权限保持 0600。仅恢复可信备份：`sudo ./scripts/restore.sh /path/to/backup.tar.gz`。若恢复包含撤销前状态的旧备份，需重新检查和撤销相关设备。`scripts/uninstall.sh` 默认保留数据；`--purge` 永久删除 `.env`/`data`。
 
 已有 GitHub/GHCR 和 Docker Hub 发布工作流支持 amd64/arm64。若用 `--no-build --image IMAGE`，镜像必须支持面板隔离和后台（镜像标签 `io.edgestack.panel-access=1`、`io.edgestack.manager=3`）；更早的发布镜像不适用于这份部署脚本。指定发布版可避免在 VPS 上构建镜像。
+
+用 [转发、出口诊断与多 IP 配置](docs/network-diagnostics.zh-CN.md) 区分公布的入口、VPS 出口、经节点的出口。新版支持手动指定本机已分配的出站 IPv4；不用时不改系统默认路由。EdgeStack 不新增公网 SOCKS5 监听。
 
 ## 测试与边界
 

@@ -22,6 +22,7 @@ class DeployPreflightTests(unittest.TestCase):
         for file in (
             "scripts/deploy-ports.sh",
             "scripts/deploy-env.sh",
+            "scripts/check-image.sh",
             "docker/rootfs/usr/local/lib/edge-stack/edge.py",
         ):
             target = self.root / file
@@ -54,7 +55,7 @@ class DeployPreflightTests(unittest.TestCase):
 
     def test_ip_default_is_private_and_never_prints_password(self):
         plan = self.assert_ok(self.plan("--panel-password", "test-secret-not-in-plan"))
-        self.assertIn("http://127.0.0.1:2087/", plan)
+        self.assertIn("http://127.0.0.1:2087/mytw/", plan)
         self.assertIn("private downloads only", plan)
         self.assertNotIn("Hysteria2:", plan)
         self.assertNotIn("Shadowsocks 2022:", plan)
@@ -85,6 +86,47 @@ esac
         self.assertRegex(result.stdout, rf"(?m)^{target}/data:/data(:Z)?$")
         self.assertEqual((target / "data").stat().st_mode & 0o777, 0o700)
 
+    def test_upgrade_refuses_a_binding_it_cannot_validate_before_stopping(self):
+        self.stub("uname", "echo Linux\n")
+        data = self.root / "data"
+        data.mkdir()
+        self.env["DOCKER_HOST"] = "unix:///test"
+        self.env["TEST_DATA"] = str(data)
+        self.stub("docker", '''
+case "$1 $2" in
+  "info --format") echo linux ;;
+  "container inspect") ;;
+  "image inspect") echo 3 ;;
+  "inspect -f")
+    case "$3" in
+      *com.docker.compose.project*) echo '<no value>' ;;
+      *Mounts*) printf '%s\\n' "$TEST_DATA" ;;
+      *io.edgestack.manager*) echo 3 ;;
+      *Config.Env*) printf '%s\\n' 'EDGE_EGRESS_IPV4=10.1.2.3' ;;
+      *) exit 99 ;;
+    esac ;;
+  "run --rm")
+    [ "$*" = "run --rm --network host --cap-drop ALL --security-opt no-new-privileges:true -e EDGE_EGRESS_IPV4=10.1.2.3 --entrypoint python3 image:fixture /usr/local/lib/edge-stack/edge.py egress-preflight" ] || exit 99
+    printf 'fixture: egress-preflight reached\\n' >&2; exit 1 ;;
+  *) printf 'unexpected mutation\\n' >&2; exit 99 ;;
+esac
+''')
+        result = subprocess.run(["bash", str(ROOT / "docker/rootfs/usr/local/bin/edge-install"),
+                                 "--image", "image:fixture", "--upgrade"],
+                                capture_output=True, text=True, env=self.env, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("egress-preflight reached", result.stderr)
+        self.assertIn("could not validate the egress IPv4", result.stderr)
+        self.assertNotIn("unexpected mutation", result.stderr)
+
+    def test_compose_deployer_includes_configured_egress_in_plan(self):
+        env = self.root / ".env"
+        original = "EDGE_EGRESS_IPV4=10.1.2.3\n"
+        env.write_text(original)
+        plan = self.assert_ok(self.plan())
+        self.assertRegex(plan, r"egress IPv4:\s+10\.1\.2\.3")
+        self.assertEqual(env.read_text(), original)
+
     def test_invalid_password_override_fails_during_preflight(self):
         result = self.plan("--panel-password", "test'secret$only")
         self.assertNotEqual(result.returncode, 0)
@@ -97,6 +139,22 @@ esac
         self.assertIn("edge.example.com:443/tcp", plan)
         self.assertRegex(plan, r"Caddy ACME HTTP:\s+n/a")
         self.assertRegex(plan, r"host Nginx:\s+no")
+
+    def test_direct_domain_defaults_to_443_without_a_url_port(self):
+        args = ("--domain", "edge.example.com", "--panel-access", "direct", "--panel-allow", "192.0.2.23", "--skip-dns-check")
+        plan = self.assert_ok(self.plan(*args))
+        self.assertIn("https://edge.example.com/mytw/", plan)
+        self.assertIn("edge.example.com:2443/tcp", plan)
+        self.assertNotEqual(self.plan(*args, "--vless-port", "443").returncode, 0)
+
+    def test_existing_panel_and_node_ports_are_preserved_when_unset_in_env(self):
+        data = self.root / "data"
+        data.mkdir()
+        (data / "runtime.json").write_text(json.dumps({"panel_access": "direct", "panel_port": 2087, "vless_port": 443}))
+        (data / "panel-path.txt").write_text("custom\n")
+        plan = self.assert_ok(self.plan("--domain", "edge.example.com", "--panel-allow", "192.0.2.23", "--skip-dns-check"))
+        self.assertIn("https://edge.example.com:2087/custom/", plan)
+        self.assertIn("edge.example.com:443/tcp", plan)
 
     def test_separate_subscription_needs_domain(self):
         result = self.plan("--subscription-port", "8443")

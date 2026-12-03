@@ -14,6 +14,7 @@ FORMATS = {
     "mihomo": ("edgestack-provider.yaml", "Mihomo / Clash Verge Provider YAML"),
     "hysteria": ("edgestack-hysteria.yaml", "Hysteria 2 官方客户端配置"),
     "cert": ("edgestack-hysteria.crt", "Hysteria2 服务端证书"),
+    "nodecert": ("edgestack-node.crt", "节点 TLS 公共证书"),
     "sslocal": ("edgestack-shadowsocks.json", "shadowsocks-rust 客户端配置"),
     "xray": ("edgestack-xray.json", "Xray 官方客户端配置"),
     "singbox": ("edgestack-sing-box.json", "sing-box 官方客户端配置"),
@@ -144,13 +145,23 @@ def available(runtime: dict, inbound: dict) -> tuple[str, ...]:
         return ("link", *downloads) if shareable(runtime, inbound) else downloads
     if protocol in store.TLS_PROTOCOLS:
         downloads = ("mihomo", "xray")
-        return ("link", *downloads) if shareable(runtime, inbound) else downloads
-    return ("link", "base64", "mihomo")
+        if store.protocol(inbound) != "vless-xhttp":
+            downloads += ("singbox",)
+        return ("link", *downloads) if shareable(runtime, inbound) else (*downloads, "nodecert")
+    return ("link", "base64", "mihomo", "xray")
 
 
 def xray_client(runtime: dict, inbound: dict, device: dict) -> dict:
     protocol = store.wire_protocol(store.protocol(inbound))
     host, port, credential = runtime["node_host"], inbound["port"], device["credential"]
+    if store.protocol(inbound) == "vless":
+        return {"log": {"loglevel": "warning"},
+                "inbounds": [{"listen": "127.0.0.1", "port": 1080, "protocol": "socks"}],
+                "outbounds": [{"protocol": "vless", "settings": {"vnext": [{"address": host, "port": port, "users": [
+                    {"id": credential, "encryption": "none", "flow": "xtls-rprx-vision"}]}]},
+                    "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {
+                        "serverName": runtime["sni"], "publicKey": runtime["reality_public"],
+                        "shortId": inbound["short_id"], "fingerprint": "chrome"}}}]}
     tls = {"serverName": host}
     if runtime["node_tls_pin"]:
         tls["pinnedPeerCertSha256"] = runtime["node_tls_pin"]
@@ -184,8 +195,9 @@ def export_data(runtime: dict, inbound: dict, device: dict, kind: str) -> str:
         return json.dumps(xray_client(runtime, inbound, device), indent=2) + "\n"
     if kind == "singbox":
         return json.dumps(singbox.client_config(runtime, inbound, device), indent=2) + "\n"
-    if kind == "cert":
-        return Path(runtime["cert_path"]).read_text(encoding="utf-8")
+    if kind in ("cert", "nodecert"):
+        # Public certificates only; never serialize a server config or private key.
+        return Path(runtime["cert_path" if kind == "cert" else "node_tls_cert"]).read_text(encoding="utf-8")
     if kind == "hysteria":
         # The official client can perform normal certificate verification with
         # the separately downloaded self-signed certificate as its trust root.

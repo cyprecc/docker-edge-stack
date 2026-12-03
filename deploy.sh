@@ -41,7 +41,7 @@ Public entry:
   --ip IP                  Advertise this IPv4 (use for NAT or multiple addresses)
   --panel-access MODE      private (default), direct with --panel-allow, or legacy
   --panel-allow IP/CIDR    trusted management sources, comma-separated
-  --panel-port PORT        Private panel port (default 2087/TCP)
+  --panel-port PORT        Panel TCP port (private: 2087; HTTPS domain: 443)
   --subscription-port PORT Separate public HTTPS subscription; requires --domain
                            and a private panel. Set 0 to disable it.
   --protocols LIST         vless,ss2022,hysteria2,singbox (comma-separated), or all
@@ -210,6 +210,7 @@ ENV_EXISTS=0
 DOMAIN="${EDGE_DOMAIN:-}"
 ACME_EMAIL="${EDGE_ACME_EMAIL:-}"
 PUBLIC_IP="${EDGE_PUBLIC_IP:-}"
+EGRESS_IPV4="${EDGE_EGRESS_IPV4:-}"
 PANEL_PORT="${EDGE_PANEL_PORT:-}"
 SUB_PORT="${EDGE_SUBSCRIPTION_PORT:-0}"
 VLESS_PORT="${EDGE_VLESS_PORT:-}"
@@ -249,8 +250,21 @@ except (ValueError, AssertionError):
 PY
 fi
 
-PANEL_PORT_EXPLICIT=0; [[ -n "${EDGE_PANEL_PORT:-}" ]] && PANEL_PORT_EXPLICIT=1
-VLESS_PORT_EXPLICIT=0; [[ -n "${EDGE_VLESS_PORT:-}" ]] && VLESS_PORT_EXPLICIT=1
+# A hand-written .env can omit the launch ports. Keep saved values on redeploy.
+if [[ -f "$DATA_DIR/runtime.json" ]]; then
+  previous_ports="$(python3 - "$DATA_DIR/runtime.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    saved = json.load(stream)
+print(saved.get("panel_port", ""), saved.get("vless_port", ""), sep=":")
+PY
+)"
+  IFS=: read -r previous_panel previous_vless <<<"$previous_ports"
+  PANEL_PORT="${PANEL_PORT:-$previous_panel}"
+  VLESS_PORT="${VLESS_PORT:-$previous_vless}"
+fi
+PANEL_PORT_EXPLICIT=0; [[ -n "$PANEL_PORT" ]] && PANEL_PORT_EXPLICIT=1
+VLESS_PORT_EXPLICIT=0; [[ -n "$VLESS_PORT" ]] && VLESS_PORT_EXPLICIT=1
 SS_PORT_EXPLICIT=0; [[ -n "${EDGE_SS_PORT:-}" ]] && SS_PORT_EXPLICIT=1
 HY2_PORT_EXPLICIT=0; [[ -n "${EDGE_HY2_PORT:-}" ]] && HY2_PORT_EXPLICIT=1
 CADDY_PORT_EXPLICIT=0; [[ -n "$CADDY_HTTP_PORT" && "$CADDY_HTTP_PORT" != 80 ]] && CADDY_PORT_EXPLICIT=1
@@ -319,12 +333,23 @@ fi
 
 # Recompute mode-dependent defaults only when the user has not pinned a port.
 if [[ $PANEL_PORT_EXPLICIT -eq 0 ]]; then
-  if [[ -n "$DOMAIN" && "$PANEL_ACCESS" == legacy ]]; then PANEL_PORT=8443; else PANEL_PORT=2087; fi
+  if [[ -n "$DOMAIN" && "$PANEL_ACCESS" == direct ]]; then PANEL_PORT=443
+  elif [[ -n "$DOMAIN" && "$PANEL_ACCESS" == legacy ]]; then PANEL_PORT=8443
+  else PANEL_PORT=2087; fi
 fi
+# Do not silently choose a different HTTPS panel port. If 443 belongs to a
+# live service, retain its listener and ask the operator to choose a frontend.
+if [[ -n "$DOMAIN" && "$PANEL_ACCESS" == direct && "$PANEL_PORT" == 443 ]]; then PANEL_PORT_EXPLICIT=1; fi
 if [[ $SS_PORT_EXPLICIT -eq 0 ]]; then
   if [[ -n "$DOMAIN" ]]; then SS_PORT=9443; else SS_PORT=8443; fi
 fi
-if [[ $VLESS_PORT_EXPLICIT -eq 0 ]]; then VLESS_PORT=443; fi
+if [[ $VLESS_PORT_EXPLICIT -eq 0 ]]; then
+  if [[ "$PANEL_PORT" == 443 && -n "$DOMAIN" && "$PANEL_ACCESS" == direct && ! -f "$DATA_DIR/runtime.json" ]]; then
+    VLESS_PORT=2443
+  else
+    VLESS_PORT=443
+  fi
+fi
 if [[ $HY2_PORT_EXPLICIT -eq 0 ]]; then HY2_PORT=443; fi
 
 prompt_port() {
@@ -688,7 +713,7 @@ source "$ROOT/scripts/deploy-env.sh"
 validate_env_overrides() {
   local value
   for value in "$PANEL_PASSWORD" "$PREFIX" "$LOCATION" "$BRAND" "$IMAGE" "$TZ_VALUE" \
-    "$ACME_CA" "$ACME_EMAIL" "$SNI" "$DEST" "$SWAP_SIZE" "$SSH_DISABLE_PASSWORD" \
+    "$EGRESS_IPV4" "$ACME_CA" "$ACME_EMAIL" "$SNI" "$DEST" "$SWAP_SIZE" "$SSH_DISABLE_PASSWORD" \
     "${COMPOSE_PROJECT_NAME:-}" "${EDGE_UUID:-}" "${EDGE_REALITY_PRIVATE:-}" \
     "${EDGE_REALITY_PUBLIC:-}" "${EDGE_SHORT_ID:-}" "${EDGE_HY2_SNI:-}" \
     "${EDGE_MASQUERADE_URL:-}" "${EDGE_SS_PASSWORD:-}" "${EDGE_HY2_PASSWORD:-}" \
@@ -711,6 +736,7 @@ TZ=$(env_quote "$TZ_VALUE")
 EDGE_DOMAIN=$(env_quote "$DOMAIN")
 EDGE_ACME_EMAIL=$(env_quote "$ACME_EMAIL")
 EDGE_PUBLIC_IP=$(env_quote "$PUBLIC_IP")
+EDGE_EGRESS_IPV4=$(env_quote "$EGRESS_IPV4")
 
 EDGE_PANEL_ACCESS=$(env_quote "$PANEL_ACCESS")
 EDGE_PANEL_ALLOW=$(env_quote "$PANEL_ALLOW")
@@ -756,13 +782,14 @@ EOF
 }
 
 panel_url() {
-  if [[ "$PANEL_ACCESS" == private ]]; then
-    printf 'http://127.0.0.1:%s/' "$PANEL_PORT"
-  elif [[ -n "$DOMAIN" ]]; then
-    printf 'https://%s:%s/' "$DOMAIN" "$PANEL_PORT"
-  else
-    printf 'http://%s:%s/' "$PUBLIC_IP" "$PANEL_PORT"
+  local scheme=http host="$PUBLIC_IP" port=":$PANEL_PORT" path=/
+  if [[ "$PANEL_ACCESS" == private ]]; then host=127.0.0.1
+  elif [[ -n "$DOMAIN" ]]; then scheme=https; host="$DOMAIN"; fi
+  if [[ "$scheme:$PANEL_PORT" == https:443 || "$scheme:$PANEL_PORT" == http:80 ]]; then port=""; fi
+  if [[ "$PANEL_ACCESS" != legacy ]]; then
+    path="$(EDGE_DATA_DIR="$DATA_DIR" python3 "$ROOT/docker/rootfs/usr/local/lib/edge-stack/edge.py" panel-path)" || return 1
   fi
+  printf '%s://%s%s%s' "$scheme" "$host" "$port" "$path"
 }
 
 subscription_status() {
@@ -787,7 +814,8 @@ if [[ $OPT_DRY_RUN -eq 1 ]]; then
 ${C_BOLD}EdgeStack resolved plan${C_RESET}
   mode:              $([[ -n "$DOMAIN" ]] && echo domain || echo ip)
   domain:            ${DOMAIN:-<none>}
-  public IP:         $PUBLIC_IP
+  public IP:         $PUBLIC_IP (advertised ingress)
+  egress IPv4:       ${EGRESS_IPV4:-system route}
   panel:             $(panel_url)
   panel access:      $PANEL_ACCESS
   subscription:      $(subscription_status)
@@ -816,9 +844,9 @@ candidate_compose() {
 }
 candidate_compose config --quiet
 
+# shellcheck source=scripts/check-image.sh
+source "$ROOT/scripts/check-image.sh"
 if [[ $OPT_NO_BUILD -eq 1 ]]; then
-  # shellcheck source=scripts/check-image.sh
-  source "$ROOT/scripts/check-image.sh"
   if ! require_panel_access_image "$IMAGE" || ! require_manager_image "$IMAGE"; then
     log "pulling compatible image $IMAGE"
     candidate_compose pull
@@ -830,6 +858,7 @@ else
   log "building the multi-service image (first build downloads pinned binaries)"
   candidate_compose build --pull
 fi
+preflight_egress_ipv4 "$IMAGE" "$EGRESS_IPV4" || die 'could not validate EDGE_EGRESS_IPV4 with the selected image; existing deployment was not changed'
 
 if [[ $NGINX_FORWARD -eq 1 ]]; then
   configure_nginx
@@ -899,7 +928,6 @@ $(show_nodes)
 EOF
 
 if [[ "$PANEL_ACCESS" == private ]]; then
-  printf '  Management: %smanage/\n' "$(panel_url)"
   printf 'On your own machine, replace SSH_USER with your SSH login and run:\n'
   printf '  ssh -N -L 127.0.0.1:%s:127.0.0.1:%s SSH_USER@%s\n\n' "$PANEL_PORT" "$PANEL_PORT" "$PUBLIC_IP"
 fi
